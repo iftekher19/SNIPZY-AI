@@ -368,10 +368,17 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
             setIsScheduling(false);
             setScheduleDate("");
             setPostResult(null);
+            let savedDefaults = null;
+            try {
+                const storedDefaults = JSON.parse(localStorage.getItem('snipzy_default_publish_platforms') || 'null');
+                if (Array.isArray(storedDefaults)) savedDefaults = storedDefaults;
+            } catch { /* keep the built-in defaults */ }
             // Only preselect platforms the profile can actually publish to.
             if (knownConnections) {
-                setPlatforms(flagsFromList(connectedPlatforms));
-            }
+                setPlatforms(flagsFromList(savedDefaults
+                    ? savedDefaults.filter((platform) => connectedPlatforms.includes(platform))
+                    : connectedPlatforms));
+            } else if (savedDefaults) setPlatforms(flagsFromList(savedDefaults));
         }
         // Reset only when the modal opens for a clip; connection changes while
         // it is open must not wipe the user's selection.

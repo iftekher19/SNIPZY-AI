@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Upload, Sparkles, Youtube, Instagram, Share2, ChevronDown, Check, Activity, LayoutDashboard, Settings, Plus, History, X, Terminal, Shield, LayoutGrid, Image, Globe, RotateCcw, Calendar, AlertTriangle, KeyRound, Bot, Users, Smartphone, ExternalLink, Copy, CheckCircle2, Mail, Loader2, Download, Menu, Lock, Rocket } from 'lucide-react';
+import { Upload, Sparkles, Youtube, Instagram, Share2, ChevronDown, Check, Activity, LayoutDashboard, Settings, Plus, History, X, Terminal, Shield, LayoutGrid, Image, Globe, RotateCcw, Calendar, AlertTriangle, KeyRound, Bot, Users, Smartphone, ExternalLink, Copy, CheckCircle2, Mail, Loader2, Download, Menu, Lock, Rocket, Video, CalendarClock } from 'lucide-react';
 import KeyInput from './components/KeyInput';
 import MediaInput from './components/MediaInput';
 import McpConnectCard from './components/McpConnectCard';
@@ -25,10 +25,11 @@ import TrialUpgradeModal from './components/TrialUpgradeModal';
 import LoginModal from './components/LoginModal';
 import TrialGate from './components/TrialGate';
 import AdvancedBanner from './components/AdvancedBanner';
-import HistoryTab from './components/HistoryTab';
 import AutopilotTab from './components/AutopilotTab';
 import ProfileMenu from './components/ProfileMenu';
 import Modal from './components/ui/Modal';
+import DashboardPreferences from './components/DashboardPreferences';
+import { OverviewPage, MyVideosPage, PublishingQueuePage, ConnectedAccountsPage, PublishingHistoryPage } from './components/SnipzyDashboard';
 import { useAuth } from './contexts/AuthContext';
 import { apiFetch, apiJson, QuotaError, QUOTA_WALL_EVENT, openQuotaWall } from './lib/api';
 import { SOCIAL_PLATFORMS } from './lib/socialPlatforms';
@@ -349,6 +350,7 @@ function App() {
 
   const [uploadUserId, setUploadUserId] = useState(() => localStorage.getItem('uploadUserId') || '');
   const [userProfiles, setUserProfiles] = useState([]); // List of {username, connected: []}
+  const [userProfilesState, setUserProfilesState] = useState('idle');
   // Post-generation social nudge: shown at the results peak until the user
   // either connects a network or dismisses it. Only 2.7% of cloud users who
   // reach the social flow ever connect an account — this is the moment (clips
@@ -408,7 +410,7 @@ function App() {
     try { return window.innerWidth >= 768; } catch { return true; }
   });
   const [processingMedia, setProcessingMedia] = useState(null);
-  const [activeTab, setActiveTab] = useState('dashboard'); // dashboard, settings
+  const [activeTab, setActiveTab] = useState('overview');
   // Mobile only: the full nav lives in a drawer behind the header's menu button.
   const [navOpen, setNavOpen] = useState(false);
   // Reopened-project state (paid mode): per-clip {index, server_file, active_layers}
@@ -994,6 +996,7 @@ function App() {
   // no local key (the server resolves its own); BYOK sends the header.
   const fetchUserProfiles = async ({ silent = false } = {}) => {
     if (!uploadPostKey && !isManaged) return;
+    setUserProfilesState('loading');
     try {
       const res = await apiFetch('/api/social/user', {
         headers: uploadPostKey ? { 'X-Upload-Post-Key': uploadPostKey } : {}
@@ -1002,14 +1005,18 @@ function App() {
       const data = await res.json();
       if (data.profiles && data.profiles.length > 0) {
         setUserProfiles(data.profiles);
+        setUserProfilesState('ready');
         // Auto select first if none selected
         if (!uploadUserId) {
           setUploadUserId(data.profiles[0].username);
         }
-      } else if (!silent) {
-        alert("No profiles found for this API Key.");
+      } else {
+        setUserProfiles([]);
+        setUserProfilesState('empty');
+        if (!silent) alert("No profiles found for this API Key.");
       }
     } catch (e) {
+      setUserProfilesState('error');
       if (!silent) alert("Error fetching User Profiles. Please check key.");
       console.error(e);
     }
@@ -1087,7 +1094,7 @@ function App() {
   // dropped so a reload does not keep forcing the tab.
   const [autopilotConnected, setAutopilotConnected] = useState(null); // connect outcome, see lib/connectReturn.js
   useEffect(() => {
-    const DEEP_LINK_TABS = ['autopilot', 'history', 'settings', 'thumbnails', 'dashboard', 'saasshorts'];
+    const DEEP_LINK_TABS = ['overview', 'dashboard', 'history', 'publishing-queue', 'connected-accounts', 'publishing-history', 'settings', 'autopilot', 'thumbnails', 'saasshorts'];
     const apply = () => {
       const hash = window.location.hash || '';
       if (!hash.startsWith('#app?')) return;
@@ -1444,20 +1451,26 @@ function App() {
 
   // --- UI Components ---
 
-  // One nav definition drives all three surfaces: the desktop rail, the mobile
-  // drawer, and the bottom tab bar. `short` is the tab-bar label — the full one
-  // wraps to two lines in a 5-up bar on a 360px phone.
-  const navItems = [
-    { id: 'dashboard', ord: '01', icon: LayoutDashboard, label: 'Clip Generator', short: 'clips', primary: true },
-    // Cloud only: it runs on the managed pipeline and the Upload-Post connection.
-    ...(billingEnabled ? [{ id: 'autopilot', ord: '02', icon: Rocket, label: 'Autopilot', short: 'autopilot', isNew: true }] : []),
-    { id: 'saasshorts', ord: '03', icon: Sparkles, label: 'AI Shorts', short: 'ai shorts', byok: true, primary: true },
-    { id: 'ai-agent', ord: '04', icon: Bot, label: 'AI Agent', short: 'agent', byok: true },
-    { id: 'ugc-gallery', ord: '05', icon: LayoutGrid, label: 'UGC Gallery', short: 'gallery', primary: true },
-    { id: 'thumbnails', ord: '06', icon: Image, label: 'YouTube Studio', short: 'studio', primary: true },
-    ...(billingEnabled && isSignedIn ? [{ id: 'history', ord: '07', icon: History, label: 'History', short: 'history' }] : []),
-    { id: 'settings', ord: '08', icon: Settings, label: 'Settings', short: 'settings' },
+  // One nav definition drives the desktop rail, mobile drawer and bottom bar.
+  // Existing specialist tools stay available in a separate group below the
+  // seven personal-workspace destinations.
+  const primaryNavItems = [
+    { id: 'overview', ord: '01', icon: LayoutDashboard, label: 'Overview', short: 'overview', primary: true },
+    { id: 'dashboard', ord: '02', icon: Upload, label: 'Create Clips', short: 'create', primary: true },
+    { id: 'history', ord: '03', icon: Video, label: 'My Videos', short: 'videos', primary: true },
+    { id: 'publishing-queue', ord: '04', icon: CalendarClock, label: 'Publishing Queue', short: 'queue', primary: true },
+    { id: 'connected-accounts', ord: '05', icon: Share2, label: 'Connected Accounts', short: 'accounts' },
+    { id: 'publishing-history', ord: '06', icon: History, label: 'Publishing History', short: 'published' },
+    { id: 'settings', ord: '07', icon: Settings, label: 'Settings', short: 'settings' },
   ];
+  const toolNavItems = [
+    ...(billingEnabled ? [{ id: 'autopilot', ord: '08', icon: Rocket, label: 'Autopilot', short: 'autopilot', isNew: true }] : []),
+    { id: 'saasshorts', ord: '09', icon: Sparkles, label: 'AI Shorts', short: 'ai shorts', byok: true },
+    { id: 'ai-agent', ord: '10', icon: Bot, label: 'AI Agent', short: 'agent', byok: true },
+    { id: 'ugc-gallery', ord: '11', icon: LayoutGrid, label: 'UGC Gallery', short: 'gallery' },
+    { id: 'thumbnails', ord: '12', icon: Image, label: 'YouTube Studio', short: 'studio' },
+  ];
+  const navItems = [...primaryNavItems, ...toolNavItems];
   const activeNav = navItems.find((n) => n.id === activeTab);
 
   // Escape closes the mobile drawer. The shell itself is overflow-hidden, so
@@ -1519,15 +1532,16 @@ function App() {
   // entirely — an unlabelled 80px rail ate a fifth of a phone screen.
   const Sidebar = () => (
     <div className="hidden md:flex w-20 lg:w-64 bg-paper2 border-r border-rule flex-col h-full shrink-0 transition-all duration-300">
-      <a href="#app" onClick={() => goToTab('dashboard')} className="p-6 flex items-center gap-3" title="openshorts home">
-        <div className="w-8 h-8 bg-paper3 rounded-input flex items-center justify-center shrink-0 overflow-hidden border border-rule">
-          <img src="/logo-openshorts.png" alt="Logo" className="w-full h-full object-cover" />
+      <a href="#app" onClick={() => goToTab('dashboard')} className="p-6 flex items-center gap-3" title="SNIPZY AI home">
+        <div className="w-8 h-8 bg-brass rounded-input flex items-center justify-center shrink-0 border border-rule text-paper font-semibold text-sm" aria-hidden="true">
+          S
         </div>
-        <span className="font-display lowercase text-lg text-ink hidden lg:block">openshorts</span>
+        <span className="font-display text-lg text-ink hidden lg:block">SNIPZY <span className="text-brass">AI</span></span>
       </a>
 
-      <nav className="flex-1 px-4 py-4 space-y-1">
-        {navItems.map((item) => {
+      <nav className="flex-1 overflow-y-auto custom-scrollbar px-4 py-4">
+        <div className="space-y-1">
+        {primaryNavItems.map((item) => {
           const NavIcon = item.icon;
           const isActive = activeTab === item.id;
           return (
@@ -1552,6 +1566,24 @@ function App() {
             </button>
           );
         })}
+        </div>
+        <div className="my-4 border-t border-rule" />
+        <p className="eyebrow mb-2 px-3">Tools</p>
+        <div className="space-y-1">
+        {toolNavItems.map((item) => {
+          const NavIcon = item.icon;
+          const isActive = activeTab === item.id;
+          return (
+            <button key={item.id} onClick={() => goToTab(item.id)} title={item.label}
+              className={`relative w-full flex items-center gap-3 px-3 py-2.5 rounded-input transition-colors ${isActive ? 'bg-paper3 text-ink' : 'text-muted hover:text-ink2 hover:bg-paper3/50'}`}>
+              {isActive && <span className="absolute left-0 top-1.5 bottom-1.5 w-0.5 bg-brass rounded-full" aria-hidden="true" />}
+              <NavIcon size={18} className={`shrink-0 ${isActive ? 'text-brass' : ''}`} />
+              <span className="text-sm lowercase hidden lg:block flex-1 text-left truncate">{item.label}</span>
+              {item.byok ? <span className="readout hidden lg:block">BYOK</span> : item.isNew ? <span className="badge-brass hidden lg:block">new</span> : null}
+            </button>
+          );
+        })}
+        </div>
       </nav>
 
       <div className="p-4 border-t border-rule space-y-1">
@@ -1576,10 +1608,10 @@ function App() {
       <div className="relative w-[17rem] max-w-[82vw] h-full bg-paper2 border-r border-rule flex flex-col animate-slide-in-left">
         <div className="flex items-center justify-between px-5 h-14 border-b border-rule shrink-0">
           <a href="#app" className="flex items-center gap-2.5" onClick={() => goToTab('dashboard')}>
-            <div className="w-7 h-7 bg-paper3 rounded-input overflow-hidden border border-rule shrink-0">
-              <img src="/logo-openshorts.png" alt="" className="w-full h-full object-cover" />
+            <div className="w-7 h-7 bg-brass rounded-input border border-rule shrink-0 flex items-center justify-center text-paper font-semibold text-xs" aria-hidden="true">
+              S
             </div>
-            <span className="font-display lowercase text-lg text-ink">openshorts</span>
+            <span className="font-display text-lg text-ink">SNIPZY <span className="text-brass">AI</span></span>
           </a>
           <button
             onClick={() => setNavOpen(false)}
@@ -1590,13 +1622,14 @@ function App() {
           </button>
         </div>
 
-        <nav className="flex-1 overflow-y-auto custom-scrollbar px-3 py-3 space-y-1">
-          {navItems.map((item) => {
+        <nav className="flex-1 overflow-y-auto custom-scrollbar px-3 py-3">
+          {navItems.map((item, index) => {
             const NavIcon = item.icon;
             const isActive = activeTab === item.id;
             return (
+              <React.Fragment key={item.id}>
+              {index === primaryNavItems.length && <><div className="my-3 border-t border-rule" /><p className="eyebrow mb-2 px-3">Tools</p></>}
               <button
-                key={item.id}
                 onClick={() => goToTab(item.id)}
                 disabled={tabLocked(item.id)}
                 aria-current={isActive ? 'page' : undefined}
@@ -1613,6 +1646,7 @@ function App() {
                   : item.byok ? <span className="readout shrink-0">BYOK</span>
                     : item.isNew ? <span className="badge-brass shrink-0">new</span> : null}
               </button>
+              </React.Fragment>
             );
           })}
         </nav>
@@ -1628,7 +1662,7 @@ function App() {
   // It is a flex sibling of the scrolling pane rather than `fixed`, so nothing
   // ever hides behind it and no pane needs compensating padding.
   const MobileTabBar = () => {
-    const tabs = navItems.filter((n) => n.primary);
+    const tabs = primaryNavItems.filter((n) => n.primary);
     const moreActive = !tabs.some((t) => t.id === activeTab);
     return (
       <nav className="md:hidden shrink-0 border-t border-rule bg-paper2/95 backdrop-blur-sm safe-bottom">
@@ -1687,7 +1721,7 @@ function App() {
               <Menu size={20} />
             </button>
             <span data-tutorial="nav-clips" className="md:hidden font-display lowercase text-base text-ink truncate">
-              {activeNav?.label || 'openshorts'}
+              {activeNav?.label || 'SNIPZY AI'}
             </span>
             {status !== 'idle' && (
               <button
@@ -1734,6 +1768,11 @@ function App() {
             )}
             {billingEnabled && isSignedIn && <ProfileMenu onUpgrade={isManaged ? openUpsell : null} />}
 
+            <button onClick={() => goToTab('settings')} aria-label="Open settings" title="Settings"
+              className="rounded-input p-2 text-muted transition-colors hover:bg-paper3 hover:text-ink">
+              <Settings size={17} />
+            </button>
+
             {/* Hidden below sm: the standing banner underneath already says the
                 same thing, and two warnings in a 360px header is just noise. */}
             {keysMissing && (
@@ -1765,10 +1804,10 @@ function App() {
                 <span className="font-medium text-ink">Required API keys missing.</span>{' '}
                 <span className="text-muted">
                   {!geminiOk && !uploadPostKey
-                    ? 'Set your Gemini and Upload-Post API keys to use OpenShorts.'
+                    ? 'Set your Gemini and Upload-Post API keys to use SNIPZY AI.'
                     : !geminiOk
-                      ? 'Set your Gemini API key to use OpenShorts.'
-                      : 'Set your Upload-Post API key to use OpenShorts.'}
+                      ? 'Set your Gemini API key to use SNIPZY AI.'
+                      : 'Set your Upload-Post API key to use SNIPZY AI.'}
                 </span>
               </div>
             </div>
@@ -1830,18 +1869,80 @@ function App() {
         {/* Main Workspace */}
         <div className="flex-1 overflow-hidden relative">
 
+          {activeTab === 'overview' && (
+            <OverviewPage
+              onNavigate={goToTab}
+              apiKey={uploadPostKey}
+              profile={uploadUserId || userProfiles[0]?.username || ''}
+              userProfiles={userProfiles}
+              libraryAvailable={billingEnabled && isSignedIn}
+              requireLogin={billingEnabled && !isSignedIn}
+              onSignIn={() => setShowLogin(true)}
+              currentJob={jobId}
+              status={status}
+              results={results}
+              profileName={me?.user?.name || ''}
+            />
+          )}
+
+          {activeTab === 'publishing-queue' && (
+            <PublishingQueuePage
+              apiKey={uploadPostKey}
+              profile={uploadUserId || userProfiles[0]?.username || ''}
+              canLoad={Boolean(uploadPostKey || isManaged)}
+              onNavigate={goToTab}
+            />
+          )}
+
+          {activeTab === 'connected-accounts' && (
+            <ConnectedAccountsPage
+              userProfiles={userProfiles}
+              profilesState={userProfilesState}
+              selectedProfile={uploadUserId}
+              apiKey={uploadPostKey}
+              onConnect={isManaged ? handleConnectSocials : () => window.open('https://app.upload-post.com/manage-users', '_blank', 'noopener')}
+              onRefresh={() => fetchUserProfiles({ silent: true })}
+              onSelectProfile={setUploadUserId}
+              onNavigate={goToTab}
+            />
+          )}
+
+          {activeTab === 'publishing-history' && (
+            <PublishingHistoryPage
+              apiKey={uploadPostKey}
+              profile={uploadUserId || userProfiles[0]?.username || ''}
+              canLoad={Boolean(uploadPostKey || isManaged)}
+              onNavigate={goToTab}
+            />
+          )}
+
+          {activeTab === 'history' && (
+            <MyVideosPage
+              libraryAvailable={billingEnabled && isSignedIn}
+              requireLogin={billingEnabled && !isSignedIn}
+              onSignIn={() => setShowLogin(true)}
+              jobId={jobId}
+              status={status}
+              results={results}
+              onNavigate={goToTab}
+              onEdit={(index) => setEditingClip(index)}
+              onReopenProject={restoreProject}
+            />
+          )}
+
           {/* View: Settings */}
           {activeTab === 'settings' && (
-            <div className="h-full overflow-y-auto p-4 sm:p-8 max-w-2xl mx-auto animate-fade">
+            <div className="h-full overflow-y-auto p-4 sm:p-8 max-w-4xl mx-auto animate-fade">
               <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4 mb-8">
                 <div>
-                  <p className="eyebrow mb-1.5">08 · SETTINGS</p>
+                  <p className="eyebrow mb-1.5">07 · SETTINGS</p>
                   <h1 className="font-display lowercase text-2xl text-ink">Settings</h1>
                 </div>
                 <div className="flex items-center gap-2 text-xs text-muted mt-1">
                   <Shield size={12} className="text-ok shrink-0" /> Privacy: keys only live in your browser (sent to backend just to process)
                 </div>
               </div>
+              <DashboardPreferences localLlm={localLlm} />
               {/* Self-hosted installs have no account page, so the agent
                   how-to lives here; cloud users get it (with OAuth) in Account. */}
               {!billingEnabled && <div className="mb-6"><McpConnectCard cloud={false} /></div>}
@@ -2219,26 +2320,6 @@ function App() {
             </div>
           )}
 
-          {/* View: History */}
-          {activeTab === 'history' && (
-            <div className="h-full overflow-y-auto custom-scrollbar animate-fade">
-              <div className="max-w-6xl mx-auto p-4 sm:p-6 md:p-8">
-                {billingEnabled && !isSignedIn ? (
-                  <div className="max-w-2xl mx-auto card p-8 text-center">
-                    <History size={28} className="mx-auto mb-4 text-brass" />
-                    <h1 className="font-display lowercase text-2xl text-ink mb-2">your clips are saved to your account</h1>
-                    <p className="text-muted text-sm mb-6">
-                      Sign in with the email address you used to create them and they open right here.
-                    </p>
-                    <button onClick={() => setShowLogin(true)} className="btn-primary">sign in</button>
-                  </div>
-                ) : (
-                  <HistoryTab onReopenProject={restoreProject} />
-                )}
-              </div>
-            </div>
-          )}
-
           {activeTab === 'thumbnails' && (
             <ThumbnailStudio
               geminiApiKey={apiKey}
@@ -2266,14 +2347,14 @@ function App() {
               {/* On a phone the hero used to fill the fold on its own and push
                   the uploader — the whole point of the screen — below it. The
                   eyebrow, the display size and the gaps all shrink first. */}
-              <div className="max-w-xl w-full text-center space-y-5 sm:space-y-8">
+              <div className="max-w-2xl w-full text-center space-y-5 sm:space-y-8">
                 <div className="space-y-2.5 sm:space-y-4">
-                  <p className="eyebrow hidden sm:block">01 · CLIP GENERATOR</p>
-                  <h1 className="font-display lowercase text-3xl sm:text-4xl md:text-5xl text-ink">
-                    Create Viral Shorts
+                  <p className="eyebrow hidden sm:block">02 · CREATE CLIPS</p>
+                  <h1 className="font-display text-3xl sm:text-4xl md:text-5xl text-ink">
+                    Make clips from a long video
                   </h1>
                   <p className="text-muted text-[15px] sm:text-lg leading-snug sm:leading-normal max-w-sm sm:max-w-none mx-auto">
-                    Drop your long-form video below to instantly generate viral clips with AI.
+                    Upload your source and let AI find, frame and caption the strongest moments.
                   </p>
                   {/* The same pipeline is an MCP server: point people at the
                       one place that explains how to drive it from an agent. */}
@@ -2729,7 +2810,7 @@ function App() {
       >
         <div className="space-y-4">
           <p className="text-sm text-muted">
-            OpenShorts needs both a <strong className="text-ink2">Gemini</strong> API key and an <strong className="text-ink2">Upload-Post</strong> API key. Both have free tiers.
+            SNIPZY AI needs both a <strong className="text-ink2">Gemini</strong> API key and an <strong className="text-ink2">Upload-Post</strong> API key. Both have free tiers.
           </p>
 
           {/* Gemini block */}

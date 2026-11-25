@@ -49,9 +49,15 @@ export default function MediaInput({ onProcess, isProcessing }) {
     // Advanced generation controls — empty string means "let the AI decide",
     // which keeps the default pipeline behavior untouched.
     const [showAdvanced, setShowAdvanced] = useState(false);
-    const [targetClips, setTargetClips] = useState('');
-    const [clipMinSeconds, setClipMinSeconds] = useState('');
-    const [clipMaxSeconds, setClipMaxSeconds] = useState('');
+    const [targetClips, setTargetClips] = useState(() => {
+        try { return localStorage.getItem('snipzy_default_target_clips') || ''; } catch { return ''; }
+    });
+    const [clipMinSeconds, setClipMinSeconds] = useState(() => {
+        try { return localStorage.getItem('snipzy_default_clip_min_seconds') || '30'; } catch { return '30'; }
+    });
+    const [clipMaxSeconds, setClipMaxSeconds] = useState(() => {
+        try { return localStorage.getItem('snipzy_default_clip_max_seconds') || '60'; } catch { return '60'; }
+    });
     // Auto-hook: burn the AI hook text into every clip. On by default; the
     // choice persists so turning it off sticks across sessions.
     const [autoHook, setAutoHook] = useState(() => {

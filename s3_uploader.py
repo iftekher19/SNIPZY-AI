@@ -487,8 +487,10 @@ def upload_job_artifacts(directory, job_id):
         return
 
     for filename in os.listdir(directory):
-        # Upload .mp4 clips and the metadata JSON
-        if (filename.endswith(".mp4") or filename.endswith(".json")) and not filename.startswith("temp_"):
+        # Upload deliverable videos, per-clip JPEG previews, and metadata.
+        if (filename.lower().endswith((".mp4", ".jpg", ".jpeg", ".json"))
+                and not filename.startswith("temp_")
+                and filename != ".job_state.json"):
             file_path = os.path.join(directory, filename)
             s3_key = f"{job_id}/{filename}"
             upload_file_to_s3(file_path, bucket_name, s3_key)

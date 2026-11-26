@@ -16,6 +16,19 @@ from clip_selection import (clip_count_targets, clip_duration_bounds,
 load_dotenv()
 
 
+def new_client(api_key):
+    """Create a Gemini client with a bounded request timeout (milliseconds)."""
+    try:
+        timeout_seconds = float(os.environ.get("GEMINI_REQUEST_TIMEOUT_SECONDS", "60"))
+    except (TypeError, ValueError):
+        timeout_seconds = 60.0
+    timeout_ms = int(max(5.0, min(timeout_seconds, 300.0)) * 1000)
+    return genai.Client(
+        api_key=api_key,
+        http_options=genai_types.HttpOptions(timeout=timeout_ms),
+    )
+
+
 # --- Structured output schemas (passed as response_schema so the API
 # --- guarantees the format instead of us repairing free-form JSON). ---
 
@@ -35,7 +48,9 @@ class DetailClipModel(BaseModel):
     start: float
     end: float
     source_window_id: str
-    predicted_score: int
+    quality_score: Optional[int] = None
+    category: Optional[str] = None
+    predicted_score: Optional[int] = None
     video_description_for_tiktok: str
     video_description_for_instagram: str
     video_title_for_youtube_short: str
@@ -56,7 +71,10 @@ class DetailResponse(BaseModel):
 class VisualClipModel(BaseModel):
     start: float
     end: float
-    predicted_score: int
+    quality_score: Optional[int] = None
+    category: Optional[str] = None
+    highlight_reason: Optional[str] = None
+    predicted_score: Optional[int] = None
     video_description_for_tiktok: str
     video_description_for_instagram: str
     video_title_for_youtube_short: str
@@ -82,8 +100,13 @@ TIME CONTRACT — STRICT:
 - Cut on visual scene changes, never mid-motion.
 
 For each clip write catchy copy in {language} (a scroll-stopping hook, a TikTok
-and an Instagram description, and a YouTube title ≤100 chars). Order clips best
-to worst by how likely they are to stop a viewer scrolling.
+and an Instagram description, and a YouTube title ≤100 chars). Also provide a
+quality_score from 0 to 100 based on visual coherence, a clear payoff, and
+standalone context; it is an editorial quality estimate, not a prediction of
+virality or platform performance. Give one category from story, surprise, hook,
+explanation, humor, emotion, insight, question_answer, conclusion, visual, or
+moment, and a short highlight_reason naming the visible payoff. Order clips by
+editorial quality, not predicted reach.
 """
 
 
@@ -344,9 +367,13 @@ COPY RULES — ALL text fields (descriptions, title, hook) MUST be written in TR
 - Descriptions (TikTok + Instagram): 1-2 punchy sentences that tease the payoff
   without spoiling it, then 3-5 topically relevant hashtags. No generic hashtag spam.
 - `video_title_for_youtube_short`: max 100 chars, curiosity-driven, no fake claims.
-- `predicted_score`: honest 0-100 estimate of viral potential.
-- `why`: one sentence, max 20 words, naming what makes THIS moment worth a
-  clip — the specific hook, claim, number or payoff, not the topic.
+- `quality_score`: honest 0-100 editorial estimate based on coherent boundaries,
+  standalone context, clarity, and the strength of the payoff. It is not a
+  prediction of virality or platform performance.
+- `category`: exactly one of story, surprise, hook, explanation, humor, emotion,
+  insight, question_answer, conclusion, or visual.
+- `why`: one sentence, max 20 words, naming the specific hook, claim, number or
+  payoff and explaining the editorial quality judgment.
 
 TRANSCRIPT_LANGUAGE: {language}
 VIDEO_DURATION_SECONDS: {video_duration}
@@ -360,7 +387,8 @@ Return only:
       "start": <number>,
       "end": <number>,
       "source_window_id": "<window id>",
-      "predicted_score": <integer 0-100>,
+      "quality_score": <integer 0-100>,
+      "category": "story | surprise | hook | explanation | humor | emotion | insight | question_answer | conclusion | visual",
       "video_description_for_tiktok": "<description + hashtags>",
       "video_description_for_instagram": "<description + hashtags>",
       "video_title_for_youtube_short": "<title max 100 chars>",
@@ -597,7 +625,7 @@ def main() -> int:
         payload = json.load(f)
 
     model_name = args.model
-    client = genai.Client(api_key=api_key)
+    client = new_client(api_key)
     config = _config_for_strategy(args.strategy, args.mode, model_name)
     language = str(payload.get("language") or "unknown")
 

@@ -23,6 +23,9 @@ def _strip_paths(line):
 # The template uses the match's groups, or None keeps the (path-stripped)
 # line verbatim. A progress kind makes the line update in place.
 _RULES = [
+    # Pipeline timing is safe to show: stage ids and UTC timestamps contain no
+    # user paths, source URLs, transcript text, or credentials.
+    (re.compile(r'^PIPELINE_STAGE_(?:START|END|SKIP) \{"stage":"[a-z0-9_]+"'), None, None),
     # Worker/job lifecycle + errors: keep, minus any paths.
     (re.compile(r'^(Job started|Process finished|Process failed|'
                 r'Execution error|No metadata|❌)'), None, None),

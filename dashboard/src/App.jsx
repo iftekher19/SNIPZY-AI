@@ -1,11 +1,14 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Upload, Sparkles, Youtube, Instagram, Share2, ChevronDown, Check, Activity, LayoutDashboard, Settings, Plus, History, X, Terminal, Shield, LayoutGrid, Image, Globe, RotateCcw, Calendar, AlertTriangle, KeyRound, Bot, Users, Smartphone, ExternalLink, Copy, CheckCircle2, Mail, Loader2, Download, Menu, Lock, Rocket, Video, CalendarClock } from 'lucide-react';
+import { Upload, Sparkles, Youtube, Instagram, Share2, ChevronDown, Check, Activity, LayoutDashboard, Settings, Plus, History, X, Terminal, Shield, LayoutGrid, Image, Globe, RotateCcw, Calendar, AlertTriangle, Bot, Users, Smartphone, ExternalLink, Copy, CheckCircle2, Mail, Loader2, Download, Menu, Lock, Rocket, Video, CalendarClock } from 'lucide-react';
 import KeyInput from './components/KeyInput';
 import MediaInput from './components/MediaInput';
 import McpConnectCard from './components/McpConnectCard';
 import ResultCard from './components/ResultCard';
+import ClipReviewControls from './components/ClipReviewControls';
+import LiveMonitor from './components/LiveMonitor';
 import ProcessingAnimation from './components/ProcessingAnimation';
 import { clipProgress, FREE_CLIPS_PER_VIDEO, FREE_CLIPS_QUIET, MAX_CLIPS_PER_VIDEO } from './lib/clipProgress';
+import { formatElapsed, pipelineProgress } from './lib/pipelineProgress';
 // import Gallery from './components/Gallery';
 import ThumbnailStudio from './components/ThumbnailStudio';
 import SaaShortsTab from './components/SaaShortsTab';
@@ -369,7 +372,10 @@ function App() {
   const [showKeyModal, setShowKeyModal] = useState(false);
   const [jobId, setJobId] = useState(null);
   const [status, setStatus] = useState('idle'); // idle, processing, complete, error
+  const [cancelingJob, setCancelingJob] = useState(false);
+  const [progressNow, setProgressNow] = useState(Date.now());
   const [results, setResults] = useState(null);
+  const [clipReviewError, setClipReviewError] = useState('');
   // Best clips first. The backend hands them back in transcript order, which
   // buries the strongest one wherever it happens to fall in the video — and
   // the first card is the one people actually watch and publish.
@@ -385,12 +391,49 @@ function App() {
     return clips
       .map((clip, index) => ({ clip, index }))
       .sort((a, b) => {
-        const sa = Number.isFinite(a.clip?.predicted_score) ? a.clip.predicted_score : -1;
-        const sb = Number.isFinite(b.clip?.predicted_score) ? b.clip.predicted_score : -1;
+        const scoreA = Number.isFinite(a.clip?.quality_score) ? a.clip.quality_score : a.clip?.predicted_score;
+        const scoreB = Number.isFinite(b.clip?.quality_score) ? b.clip.quality_score : b.clip?.predicted_score;
+        const sa = Number.isFinite(scoreA) ? scoreA : -1;
+        const sb = Number.isFinite(scoreB) ? scoreB : -1;
         // Ties (and clips with no score at all) keep transcript order.
         return sb - sa || a.index - b.index;
       });
   }, [results]);
+
+  useEffect(() => {
+    if (!jobId || status !== 'complete') return undefined;
+    let cancelled = false;
+    apiJson(`/api/clips/${encodeURIComponent(jobId)}`)
+      .then((data) => {
+        if (cancelled || !Array.isArray(data?.clips)) return;
+        const byRenderIndex = new Map(data.clips.map((clip) => [Number(clip.clip_index), clip]));
+        setResults((previous) => {
+          if (!Array.isArray(previous?.clips)) return previous;
+          return { ...previous, clips: previous.clips.map((clip, index) => ({
+            ...clip,
+            ...(byRenderIndex.get(Number(clip.render_index ?? index)) || {}),
+          })) };
+        });
+      })
+      .catch((error) => {
+        if (!cancelled) setClipReviewError(error.detail || 'Could not load clip review status.');
+      });
+    return () => { cancelled = true; };
+  }, [jobId, status]);
+
+  const mergeReviewClips = (updated) => {
+    const byRenderIndex = new Map((updated || []).map((clip) => [Number(clip.clip_index), clip]));
+    setResults((previous) => {
+      if (!Array.isArray(previous?.clips)) return previous;
+      return { ...previous, clips: previous.clips.map((clip, index) => ({
+        ...clip,
+        ...(byRenderIndex.get(Number(clip.render_index ?? index)) || {}),
+      })) };
+    });
+  };
+
+  const handleReviewUpdated = (clip) => mergeReviewClips([clip]);
+
   // Bulk subtitles: apply one style to every clip of the job (triggered from
   // within a clip's subtitle modal via "apply to all").
   const [bulkSub, setBulkSub] = useState({ running: false, current: 0, total: 0, errors: 0 });
@@ -398,12 +441,21 @@ function App() {
   // Pre-flight quality gate: { info: {max_height, min_height, cookies_invalid}, data }
   const [qualityGate, setQualityGate] = useState(null);
   const [logs, setLogs] = useState([]);
+  const [pipelineState, setPipelineState] = useState(null);
   // When each server log line arrived (epoch s, parallel to logs), from /api/status.
   const [logTimes, setLogTimes] = useState([]);
   // Clips picked and finished so far, read from the running job's log, so the
   // results panel can say "3/5" instead of an open-ended wait.
   const progress = useMemo(() => clipProgress(logs), [logs]);
+  const pipeline = useMemo(() => pipelineProgress(logs, progressNow, pipelineState),
+    [logs, progressNow, pipelineState]);
   const clipsMaking = status === 'processing' && progress.total > 0;
+
+  useEffect(() => {
+    if (status !== 'processing') return undefined;
+    const timer = setInterval(() => setProgressNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [status]);
   // Collapsed on phones: the log tail is the least useful thing on a 360px
   // screen and it was pushing the actual clips a full scroll down.
   const [logsVisible, setLogsVisible] = useState(() => {
@@ -936,6 +988,7 @@ function App() {
           const data = await pollJob(jobId);
           failures = 0;
           console.log("Job status:", data);
+          setPipelineState(data.pipeline_state || null);
 
           // Update results if available (real-time)
           if (data.result) {
@@ -958,6 +1011,11 @@ function App() {
             setLogs(prev => [...prev, "Error: " + errorMsg]);
             stop();
             refreshMe();
+          } else if (data.status === 'cancelled') {
+            setQueueInfo(null);
+            setStatus('cancelled');
+            setJobError('Processing cancelled. Any clips completed before cancellation are still available.');
+            stop();
           } else {
             // Update logs if available
             if (data.logs) {
@@ -1022,12 +1080,22 @@ function App() {
     }
   };
 
-  // Hosted is paid-only (no BYOK core). Self-host uses BYOK keys.
-  // `keysMissing` now means "self-host BYOK keys missing" — it never fires on hosted.
-  // A self-hosted server running the moment picker on a local LLM
-  // (LLM_BASE_URL) does not need a Gemini key for the core pipeline.
-  const geminiOk = !!apiKey || !!localLlm;
-  const keysMissing = !billingEnabled && (!geminiOk || !uploadPostKey);
+  const cancelProcessing = async () => {
+    if (!jobId || cancelingJob) return;
+    setCancelingJob(true);
+    try {
+      const response = await apiFetch(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => ({}));
+        throw new Error(payload.detail || 'Could not cancel this job.');
+      }
+    } catch (error) {
+      setJobError(error?.detail || 'Could not cancel this job.');
+    } finally {
+      setCancelingJob(false);
+    }
+  };
+
   const needsPlan = billingEnabled && !isManaged;   // hosted, signed-out or no active plan/trial
 
   // Fresh sign-up: Clip Generator tutorial (AuthContext set os_show_clip_tutorial
@@ -1258,15 +1326,13 @@ function App() {
       // fall through the same gates.
       if (!isSignedIn) { stashPendingJob(data); setShowLogin(true); return; }
       if (!isManaged) { window.location.hash = '#/pricing'; return; }
-    } else if (keysMissing) {
-      setShowKeyModal(true);
-      return;
     }
     // Past every gate, so this request is really running: nothing left to resume.
     clearPendingJob();
     setStatus('processing');
     setJobError('');
     setLogs(["Starting process..."]);
+    setPipelineState(null);
     setLogTimes([Date.now() / 1000]);
     setResults(null);
     // Studio handovers have no local media object; the preview switches to the
@@ -1773,52 +1839,8 @@ function App() {
               <Settings size={17} />
             </button>
 
-            {/* Hidden below sm: the standing banner underneath already says the
-                same thing, and two warnings in a 360px header is just noise. */}
-            {keysMissing && (
-              <button
-                onClick={() => (billingEnabled && !isSignedIn ? setShowLogin(true) : goToTab('settings'))}
-                className="badge-warn hover:brightness-125 transition-all hidden sm:inline-flex"
-                title="Configure API keys or choose a plan"
-              >
-                <AlertTriangle size={12} />
-                <span className="hidden md:inline">
-                  {!geminiOk && !uploadPostKey
-                    ? 'Gemini & Upload-Post keys missing'
-                    : !geminiOk
-                      ? 'Gemini API Key Missing'
-                      : 'Upload-Post API Key Missing'}
-                </span>
-                <span className="md:hidden">keys missing</span>
-              </button>
-            )}
           </div>
         </header>
-
-        {/* Persistent Missing Keys Banner — visible on every screen */}
-        {keysMissing && activeTab !== 'settings' && (
-          <div className="mx-3 sm:mx-6 mt-3 px-3.5 sm:px-4 py-3 bg-paper2 border border-rule rounded-card flex flex-wrap items-center justify-between gap-2.5 sm:gap-4 shrink-0 animate-fade">
-            <div className="flex items-start sm:items-center gap-2.5 sm:gap-3 text-sm text-ink2 min-w-0 flex-1">
-              <KeyRound size={16} className="shrink-0 text-warn mt-0.5 sm:mt-0" />
-              <div className="min-w-0">
-                <span className="font-medium text-ink">Required API keys missing.</span>{' '}
-                <span className="text-muted">
-                  {!geminiOk && !uploadPostKey
-                    ? 'Set your Gemini and Upload-Post API keys to use SNIPZY AI.'
-                    : !geminiOk
-                      ? 'Set your Gemini API key to use SNIPZY AI.'
-                      : 'Set your Upload-Post API key to use SNIPZY AI.'}
-                </span>
-              </div>
-            </div>
-            <button
-              onClick={() => goToTab('settings')}
-              className="btn-quiet px-3 py-1.5 text-xs shrink-0 w-full sm:w-auto"
-            >
-              Go to Settings
-            </button>
-          </div>
-        )}
 
         {/* Session Recovery Banner */}
         {sessionRecovered && (
@@ -2373,6 +2395,7 @@ function App() {
                 </div>
 
                 <MediaInput onProcess={handleProcess} isProcessing={status === 'processing'} />
+                <LiveMonitor />
 
                 <div className="flex flex-wrap items-center justify-center gap-4 sm:gap-8 text-muted text-xs sm:text-sm">
                   <span className="flex items-center gap-2"><Youtube size={16} /> YouTube</span>
@@ -2385,7 +2408,7 @@ function App() {
           )}
 
           {/* View: Processing / Results (Split View) */}
-          {activeTab === 'dashboard' && (status === 'processing' || status === 'complete' || status === 'error') && (
+          {activeTab === 'dashboard' && (status === 'processing' || status === 'complete' || status === 'error' || status === 'cancelled') && (
             <div className="h-full flex flex-col md:flex-row gap-3 md:gap-4 p-3 md:p-4 overflow-y-auto md:overflow-y-hidden custom-scrollbar animate-fade">
 
               {/* Left Panel: Preview & Status */}
@@ -2397,6 +2420,7 @@ function App() {
                   </h2>
                   <span className={status === 'processing' ? 'badge-brass' :
                     status === 'complete' ? 'badge-ok' :
+                      status === 'cancelled' ? 'badge-brass' :
                       'badge-danger'
                     }>
                     {status.toUpperCase()}
@@ -2469,17 +2493,31 @@ function App() {
                   />
                 )}
 
-                {/* Phones only. The scan box drops its invented telemetry at
-                    this size and the log terminal below starts collapsed, so
-                    without this the screen would say nothing about what the job
-                    is actually doing. The log tail is the real answer. */}
+                <LiveMonitor />
+
+                {/* Current stage and its live elapsed time keep long operations
+                    legible even when the detailed log is collapsed. */}
                 {status === 'processing' && (
-                  <div className="sm:hidden mb-3 flex items-start gap-2 text-xs text-ink2 min-w-0">
+                  <div role="status" aria-live="polite" className="mb-3 flex items-start gap-2 text-xs text-ink2 min-w-0">
                     <Loader2 size={14} className="animate-spin text-brass shrink-0 mt-px" />
                     <span className="min-w-0 leading-snug break-words">
-                      {logs.length ? logs[logs.length - 1] : 'starting up…'}
+                      <span className="block text-ink">
+                        {pipeline?.label || 'Starting processing'}
+                      </span>
+                      <span className="block text-muted">
+                        {pipeline
+                          ? `This stage: ${formatElapsed(pipeline.elapsedSeconds)}`
+                          : 'Waiting for the first stage update…'}
+                      </span>
                     </span>
                   </div>
+                )}
+
+                {status === 'processing' && (
+                  <button type="button" onClick={cancelProcessing} disabled={cancelingJob}
+                    className="mb-3 self-start rounded-input border border-rule px-3 py-1.5 text-xs text-muted hover:text-danger hover:border-danger disabled:opacity-60">
+                    {cancelingJob ? 'Stopping…' : 'Cancel processing'}
+                  </button>
                 )}
 
                 {/* The render is dead time: the user is watching a progress bar
@@ -2557,7 +2595,7 @@ function App() {
                     >
                       <div
                         className="h-full bg-brass transition-all duration-500"
-                        style={{ width: `${(progress.ready / progress.total) * 100}%` }}
+                        style={{ width: `${Math.min(95, (progress.ready / progress.total) * 100)}%` }}
                       />
                     </div>
                   )}
@@ -2721,10 +2759,15 @@ function App() {
 
                 <div className="flex-1 overflow-y-auto custom-scrollbar p-1">
                   {results && results.clips && results.clips.length > 0 ? (
-                    <div className={`grid gap-4 pb-10 ${status === 'complete' ? 'grid-cols-[repeat(auto-fill,minmax(min(100%,600px),1fr))]' : 'grid-cols-1'}`}>
+                    <>
+                    {status === 'complete' && clipReviewError && (
+                      <p role="alert" className="mb-4 text-xs text-danger">{clipReviewError}</p>
+                    )}
+                    {rankedClips.length ? (
+                    <div className={`grid gap-4 pb-10 ${status === 'complete' || status === 'cancelled' ? 'grid-cols-[repeat(auto-fill,minmax(min(100%,600px),1fr))]' : 'grid-cols-1'}`}>
                       {rankedClips.map(({ clip, index: i }) => (
+                        <div key={`${jobId}-${i}-${clip.video_url || ''}`} className="space-y-3">
                         <ResultCard
-                          key={`${jobId}-${i}-${clip.video_url || ''}`}
                           clip={clip}
                           index={i}
                           jobId={jobId}
@@ -2748,8 +2791,20 @@ function App() {
                           clipCount={results.clips.length}
                           bulkProgress={bulkSub}
                         />
+                        {status === 'complete' && (
+                          <ClipReviewControls
+                            clip={{ ...clip, clip_index: Number(clip.render_index ?? i) }}
+                            jobId={jobId}
+                            onUpdated={handleReviewUpdated}
+                          />
+                        )}
+                        </div>
                       ))}
                     </div>
+                    ) : (
+                      <div className="card p-8 text-center text-sm text-muted">No rendered clips are available.</div>
+                    )}
+                    </>
                   ) : (
                     status === 'processing' ? (
                       <div className="h-full min-h-[140px] flex flex-col items-center justify-center text-muted space-y-3 text-center px-4">
@@ -2761,7 +2816,7 @@ function App() {
                           They appear here one by one as each finishes rendering.
                         </p>
                       </div>
-                    ) : status === 'error' ? (
+                    ) : status === 'error' || status === 'cancelled' ? (
                       <div className="h-full min-h-[120px] flex flex-col items-center justify-center text-danger space-y-2">
                         <p>Generation failed.</p>
                       </div>
@@ -2786,11 +2841,7 @@ function App() {
         isOpen={showKeyModal}
         onClose={() => setShowKeyModal(false)}
         eyebrow="SETUP"
-        title={!geminiOk && !uploadPostKey
-          ? 'Required API Keys Missing'
-          : !geminiOk
-            ? 'Gemini API Key Required'
-            : 'Upload-Post API Key Required'}
+        title="Optional Integrations"
         footer={
           <div className="flex gap-3">
             <button
@@ -2810,7 +2861,7 @@ function App() {
       >
         <div className="space-y-4">
           <p className="text-sm text-muted">
-            SNIPZY AI needs both a <strong className="text-ink2">Gemini</strong> API key and an <strong className="text-ink2">Upload-Post</strong> API key. Both have free tiers.
+            Gemini enables AI-selected highlights; without it, SNIPZY selects moments locally. Upload-Post is only needed to publish clips.
           </p>
 
           {/* Gemini block */}

@@ -54,7 +54,7 @@ export default function KeyInput({ onKeySet, savedKey }) {
                 </button>
             </div>
             <p className="mt-3 text-xs text-muted">
-                Your key is stored locally in your browser for convenience.
+                Optional: Gemini selects highlights when configured; otherwise SNIPZY uses local transcript analysis. Your personal key is stored in this browser and sent only with backend requests that need Gemini.
                 <br />
                 <a
                     href="https://aistudio.google.com/app/apikey"

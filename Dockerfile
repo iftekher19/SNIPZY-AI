@@ -11,7 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy and install Python dependencies
-COPY requirements.txt requirements-billing.txt requirements-cpu.lock requirements-gpu.lock ./
+COPY requirements.txt requirements-billing.txt requirements-cpu.lock requirements-gpu.lock requirements-whisper-gpu.lock ./
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 RUN pip install --no-cache-dir pip==26.3
@@ -40,8 +40,12 @@ RUN if [ "$GPU" != "1" ]; then \
 # on the CPU. So the GPU build writes onnxruntime-gpu again on top (same
 # version, from the lock) and fails unless the CUDA provider is compiled in.
 # get_available_providers() lists what the build has, no GPU needed at build time.
+ARG WHISPER_GPU=0
 RUN if [ "$GPU" = "1" ]; then LOCK=requirements-gpu.lock; else LOCK=requirements-cpu.lock; fi \
  && pip install --no-cache-dir --no-deps -r "$LOCK" \
+ && if [ "$WHISPER_GPU" = "1" ]; then \
+      pip install --no-cache-dir --no-deps -r requirements-whisper-gpu.lock; \
+    fi \
  && if [ "$GPU" = "1" ]; then \
       pip install --no-cache-dir --no-deps --force-reinstall \
         "$(grep -E '^onnxruntime-gpu==' requirements-gpu.lock)" \
@@ -120,7 +124,7 @@ ENV PYTHONUNBUFFERED=1
 # NVIDIA runtime. LD_LIBRARY_PATH points at the pip-installed CUDA libs
 # (paths simply don't exist in CPU images); DRIVER_CAPABILITIES asks the
 # runtime for compute (CUDA) + video (NVENC) driver libs.
-ENV LD_LIBRARY_PATH=/opt/venv/lib/python3.11/site-packages/nvidia/cublas/lib:/opt/venv/lib/python3.11/site-packages/nvidia/cudnn/lib:/opt/venv/lib/python3.11/site-packages/nvidia/cuda_runtime/lib:/opt/venv/lib/python3.11/site-packages/nvidia/cu13/lib
+ENV LD_LIBRARY_PATH=/opt/venv/lib/python3.11/site-packages/nvidia/cublas/lib:/opt/venv/lib/python3.11/site-packages/nvidia/cudnn/lib:/opt/venv/lib/python3.11/site-packages/nvidia/cuda_runtime/lib:/opt/venv/lib/python3.11/site-packages/nvidia/cuda_nvrtc/lib
 ENV NVIDIA_DRIVER_CAPABILITIES=compute,video,utility
 
 # Latest yt-dlp (nightly — it updates frequently) plus its helper plugin.
@@ -134,6 +138,13 @@ COPY . .
 # one sized its pools to the whole machine; at 2 the same encode used less
 # than half the CPU and finished sooner on a busy host, byte-identical.
 ENV PATH="/app/bin:$PATH" FFMPEG_THREADS=2
+
+# A staged-only Compose stack can put this normalized copy ahead of /app/bin.
+# The project-root bind mount masks /app/bin in the normal live stack, so keep
+# the corrected wrapper outside /app and select it only in the staged config.
+RUN mkdir -p /usr/local/lib/openshorts/bin \
+    && sed 's/\r$//' /app/bin/ffmpeg > /usr/local/lib/openshorts/bin/ffmpeg \
+    && chmod 0755 /usr/local/lib/openshorts/bin/ffmpeg
 
 # Register the bundled fonts (Anton for Impact) and the UI-name -> real-font
 # aliases with fontconfig so libass resolves what the subtitle modal offers.

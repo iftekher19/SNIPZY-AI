@@ -6,6 +6,7 @@ import uuid
 import subprocess
 import threading
 import json
+import job_state as _job_state
 import shutil
 import glob
 import hashlib
@@ -21,7 +22,7 @@ import signal
 import socket
 from datetime import datetime, timezone, timedelta
 from dotenv import load_dotenv
-from typing import Any, Dict, Optional, List
+from typing import Any, Dict, Optional, List, Literal
 from contextlib import asynccontextmanager, suppress
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request, Header, BackgroundTasks, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -29,13 +30,14 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import (HTMLResponse, FileResponse, JSONResponse, StreamingResponse,
                                RedirectResponse, Response)
 from starlette.background import BackgroundTask
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from s3_uploader import upload_job_artifacts, list_all_clips, upload_actor_to_s3, list_actor_gallery, upload_video_to_gallery, list_video_gallery
 import recut
 import layout_ranges
 import watermarked
 import media_auth
 import remote_worker
+import job_temp as _job_temp
 import yt_account
 import api_role as _api_role
 from jsonfile import write_json_atomic
@@ -47,11 +49,16 @@ UPLOAD_DIR = "uploads"
 OUTPUT_DIR = "output"
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 os.makedirs(OUTPUT_DIR, exist_ok=True)
+_live_manager = None
+_live_loop = None
 
 # Configuration
 # Default to 1 if not set, but user can set higher for powerful servers
 MAX_CONCURRENT_JOBS = int(os.environ.get("MAX_CONCURRENT_JOBS", "5"))
-MAX_FILE_SIZE_MB = 2048  # 2GB limit
+try:
+    MAX_FILE_SIZE_MB = max(1, int(os.environ.get("MAX_FILE_SIZE_MB", "2048")))
+except ValueError:
+    MAX_FILE_SIZE_MB = 2048
 
 # How TikTok receives our uploads. MEDIA_UPLOAD lands the video in the user's
 # TikTok drafts so they finish the post inside TikTok's own editor; DIRECT_POST
@@ -1561,8 +1568,17 @@ def _clips_actually_rendered(job_id, output_dir, base_name, clips):
     ready_files = (jobs.get(job_id) or {}).get('ready_files') or {}
     kept = []
     for i, clip in enumerate(clips):
-        clip_filename = (ready_files.get(i)
-                         or _canonical_clip_file(output_dir, base_name, i))
+        try:
+            render_index = max(0, int(clip.get('render_index', i)))
+        except (TypeError, ValueError):
+            render_index = i
+        announced_filename = (ready_files.get(render_index)
+                              or ready_files.get(str(render_index)))
+        if (clip.get('render_status') not in (None, 'completed')
+                and not announced_filename):
+            continue
+        clip_filename = (announced_filename
+                         or _canonical_clip_file(output_dir, base_name, render_index))
         clip_path = os.path.join(output_dir, clip_filename)
         try:
             present = os.path.getsize(clip_path) > 0
@@ -1573,6 +1589,16 @@ def _clips_actually_rendered(job_id, output_dir, base_name, clips):
                   f"({clip_filename}) — dropping it from the result.")
             continue
         clip['video_url'] = f"/videos/{job_id}/{clip_filename}"
+        status = str(clip.get('approval_status') or 'PENDING').upper()
+        clip['approval_status'] = status if status in ('PENDING', 'APPROVED', 'REJECTED') else 'PENDING'
+        if announced_filename:
+            clip['render_status'] = 'completed'
+        thumbnail_filename = clip.get('thumbnail_file')
+        if (isinstance(thumbnail_filename, str)
+                and os.path.basename(thumbnail_filename) == thumbnail_filename
+                and media_auth.is_servable(thumbnail_filename)
+                and os.path.isfile(os.path.join(output_dir, thumbnail_filename))):
+            clip['thumbnail_url'] = f"/videos/{job_id}/{thumbnail_filename}"
         kept.append(clip)
     return kept, len(clips) - len(kept)
 
@@ -1881,24 +1907,30 @@ def _recover_jobs_from_disk():
             with open(json_files[0], 'r') as f:
                 data = json.load(f)
             base_name = os.path.basename(json_files[0]).replace('_metadata.json', '')
-            clips = data.get('shorts', [])
-            for i, clip in enumerate(clips):
-                if not clip.get('video_url'):
-                    clip['video_url'] = (
-                        f"/videos/{job_id}/"
-                        f"{_canonical_clip_file(job_path, base_name, i)}")
+            clips, _missing = _clips_actually_rendered(
+                job_id, job_path, base_name, data.get('shorts', []))
             owner = None
             owner_path = os.path.join(job_path, ".owner")
             if os.path.exists(owner_path):
                 with open(owner_path) as f:
                     raw = f.read().strip()
                 owner = int(raw) if raw.isdigit() else (raw or None)
+            persisted_state = _job_state.read(job_path)
+            recovered_status = ({"FAILED": "failed", "CANCELLED": "cancelled"}.get(
+                (persisted_state or {}).get("state"), "completed"))
+            recovered_logs = ["Job recovered from disk after server restart."]
+            if recovered_status == "failed":
+                recovered_logs.append(persisted_state.get("error")
+                                      or "Processing failed after some clips were rendered.")
+            elif recovered_status == "cancelled":
+                recovered_logs.append("Job cancelled; finished clips were recovered.")
             jobs[job_id] = {
-                'status': 'completed',
-                'logs': _TimedLog(["♻️ Job recovered from disk after server restart."]),
+                'status': recovered_status,
+                'logs': _TimedLog(recovered_logs),
                 'output_dir': job_path,
                 'user_id': owner,
                 'result': {'clips': clips, 'cost_analysis': data.get('cost_analysis')},
+                'pipeline_state': persisted_state,
             }
             recovered += 1
         except Exception as e:
@@ -2826,10 +2858,17 @@ async def _expire_starved_jobs(now=None) -> list:
     for jid in res["finished"]:
         # Ended on the other instance: /api/status answers from disk now.
         if (jobs.get(jid) or {}).get('status') == 'queued':
+            job = jobs[jid]
+            if job.get("output_dir"):
+                job["pipeline_state"] = _job_state.set_state(
+                    job["output_dir"], "FAILED", error="Job expired in queue.")
             jobs.pop(jid, None)
     for jid in res["claimed"] + res["elsewhere"]:
         job = jobs[jid]
         job['status'] = 'failed'
+        if job.get("output_dir"):
+            job["pipeline_state"] = _job_state.set_state(
+                job["output_dir"], "FAILED", error="Job expired in queue.")
         job['queue_expired'] = True
         if job.get('logs') is not None:
             job['logs'].append(QUEUE_EXPIRED_RAN_LOG if cand[jid] else QUEUE_EXPIRED_LOG)
@@ -2944,7 +2983,37 @@ async def _live_reservation_ids(now=None) -> dict:
     on_disk = await asyncio.to_thread(_manifest_reservations, running, queued, now)
     for rid, since in on_disk.items():
         live[rid] = max(since, live.get(rid, since))
+    for rid, since in await asyncio.to_thread(_live_manifest_reservations, now):
+        live[rid] = max(since, live.get(rid, since))
     return live
+
+
+def _live_manifest_reservations(now=None) -> dict:
+    """Read active live-session ledgers so the orphan sweeper keeps them alive."""
+    now = time.time() if now is None else now
+    root = os.path.join(OUTPUT_DIR, ".live_sessions")
+    reservations = {}
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return reservations
+    for name in names:
+        manifest = os.path.join(root, name, ".live_session.json")
+        try:
+            with open(manifest, encoding="utf-8") as source:
+                state = json.load(source)
+            if state.get("status") not in (
+                    "connecting", "monitoring", "reconnecting", "stopping"):
+                continue
+            from datetime import datetime
+            updated = datetime.fromisoformat(
+                str(state.get("updated_at", "")).replace("Z", "+00:00")).timestamp()
+            for reservation_id in state.get("reservation_ids") or []:
+                if reservation_id not in set(state.get("committed_reservation_ids") or []):
+                    reservations[str(reservation_id)] = updated if updated <= now else now
+        except (OSError, ValueError, TypeError):
+            continue
+    return reservations
 
 
 def _upload_job_id(filename: str) -> str:
@@ -3476,7 +3545,8 @@ def _stamp_delivery(job_id, job, done):
     if m is None:
         return
     m["stage"] = _DELIVERY_STAGE
-    m["outcome"] = job.get('status') if job.get('status') in ('completed', 'failed') else 'failed'
+    m["outcome"] = job.get('status') if job.get('status') in (
+        'completed', 'failed', 'cancelled') else 'failed'
     m["ready_files"] = {str(k): v for k, v in (job.get('ready_files') or {}).items()}
     if m["outcome"] != 'completed':
         m["error"] = _job_error_text(list(job.get('logs') or []))[-500:]
@@ -3509,6 +3579,9 @@ async def _deliver_job(job_id, job):
     stays, so the next instance finishes the delivery."""
     if job_id not in _delivering_jobs:
         _begin_delivery(job_id, job)
+    if job.get("output_dir"):
+        job["pipeline_state"] = _job_state.stage_event(
+            job["output_dir"], {"stage": "delivery", "at": datetime.now(timezone.utc).isoformat()})
     done = set(job.get('delivered') or ())
     heartbeat = asyncio.create_task(_delivery_heartbeat(job_id))
     cancelled = False
@@ -3533,6 +3606,14 @@ async def _deliver_job(job_id, job):
     finally:
         heartbeat.cancel()
         if not cancelled:
+            final_status = job.get("status")
+            final_state = ("COMPLETED" if final_status == "completed" else
+                           "CANCELLED" if final_status == "cancelled" else "FAILED")
+            error = None if final_state == "COMPLETED" else _job_error_text(
+                list(job.get("logs") or []))[-500:]
+            if job.get("output_dir"):
+                job["pipeline_state"] = _job_state.set_state(
+                    job["output_dir"], final_state, error=error)
             _clear_resume_manifest(job_id)
             job.pop('delivering', None)
         _delivering_jobs.discard(job_id)
@@ -3565,14 +3646,15 @@ def _resume_delivery_record(job_id, job, m):
             pass
     job['delivered'] = list(m.get("delivered") or [])
     job['delivering'] = True
-    status = m.get("outcome") if m.get("outcome") in ('completed', 'failed') else 'failed'
-    if status == 'completed':
+    status = m.get("outcome") if m.get("outcome") in (
+        'completed', 'failed', 'cancelled') else 'failed'
+    if status in ('completed', 'failed', 'cancelled'):
         try:
             job['result'] = _result_from_disk(job_id, job['output_dir'])
         except Exception as e:
             print(f"⚠️ Could not rebuild the result of {job_id}: {e}")
             job['result'] = None
-        if not job['result']:
+        if status == 'completed' and not job['result']:
             status = 'failed'
             job['logs'].append("No clips could be rendered from this video.")
     elif m.get("error"):
@@ -3676,7 +3758,9 @@ def _schedule_auto_retry(job_id, job):
     job['status'] = 'queued'
     job['result'] = None
     job['ready_files'] = {}
-    _clean_for_retry(job.get('output_dir') or os.path.join(OUTPUT_DIR, job_id))
+    retry_dir = job.get('output_dir') or os.path.join(OUTPUT_DIR, job_id)
+    _clean_for_retry(retry_dir)
+    job['pipeline_state'] = _job_state.retry(retry_dir)
 
     async def _later():
         await asyncio.sleep(delay)
@@ -3693,7 +3777,8 @@ async def _archive_managed_job(job_id):
     if not BILLING_ENABLED:
         return
     job = jobs.get(job_id) or {}
-    if not job.get('user_id') or job.get('status') != 'completed':
+    if not job.get('user_id') or job.get('status') not in (
+            'completed', 'failed', 'cancelled'):
         return
     clips = (job.get('result') or {}).get('clips') or []
     if not clips:
@@ -3778,6 +3863,9 @@ def _archive_clip_edit_bg(job_id: str, clip_index: int, filename: str):
     user_id = (jobs.get(job_id) or {}).get('user_id')
     if not user_id:
         return
+    clips = ((jobs.get(job_id) or {}).get('result') or {}).get('clips') or []
+    render_index = (clips[clip_index].get('render_index', clip_index)
+                    if 0 <= clip_index < len(clips) else clip_index)
     output_dir = os.path.join(OUTPUT_DIR, job_id)
     # The local file is already the new one and storage is not yet: nobody is
     # sent there for this job until the upload has reported back.
@@ -3786,7 +3874,9 @@ def _archive_clip_edit_bg(job_id: str, clip_index: int, filename: str):
 
     async def _run():
         try:
-            await cloud.videos.archive_clip_edit(user_id, job_id, clip_index, output_dir, filename)
+            await cloud.videos.archive_clip_edit(
+                user_id, job_id, clip_index, output_dir, filename,
+                render_index=render_index)
         except Exception as e:
             print(f"⚠️  R2 edit archive error for {job_id}: {e}")
         finally:
@@ -4147,6 +4237,15 @@ def _purge_local_jobs_for_user(user_id) -> int:
     """
     uid = str(user_id)
     removed = 0
+    if _live_manager is not None and _live_loop is not None:
+        try:
+            future = asyncio.run_coroutine_threadsafe(
+                _live_manager.purge_owner(uid), _live_loop)
+            removed += int(future.result() or 0)
+        except Exception:
+            # A closing API process may not be able to stop its worker here;
+            # don't remove active session files out from under that worker.
+            pass
 
     job_ids = {jid for jid, job in list(jobs.items()) if _owned_by(job, uid)}
     thumbs_dir_name = os.path.basename(THUMBNAILS_DIR)
@@ -4357,6 +4456,52 @@ async def lifespan(app: FastAPI):
         # the DB is up now: owners who paid since go first (one lookup, which
         # never raises: a failure keeps the manifests' priorities).
         await _raise_to_owner_plans()
+    global _live_manager, _live_loop
+    _live_loop = asyncio.get_running_loop()
+    from live_streams import LiveSessionManager
+
+    async def _reserve_live_minute(owner_id, session_id):
+        if not BILLING_ENABLED:
+            return None
+        return await _metering.reserve_minutes(
+            uuid.UUID(str(owner_id)), 1, session_id, job_type="live")
+
+    async def _commit_live_reservation(reservation_id):
+        if BILLING_ENABLED:
+            await _metering.commit_reservation(reservation_id)
+
+    async def _release_live_reservation(reservation_id):
+        if BILLING_ENABLED:
+            await _metering.release_reservation(reservation_id)
+
+    _live_manager = LiveSessionManager(
+        os.path.join(OUTPUT_DIR, ".live_sessions"),
+        max_sessions=int(os.environ.get("MAX_LIVE_SESSIONS", "2")),
+        max_sessions_per_owner=int(os.environ.get("MAX_LIVE_SESSIONS_PER_OWNER", "1")),
+        max_session_seconds=int(os.environ.get("LIVE_MAX_SESSION_SECONDS", "14400")),
+        buffer_seconds=int(os.environ.get("LIVE_BUFFER_SECONDS", "120")),
+        buffer_bytes=int(os.environ.get("LIVE_BUFFER_MB", "256")) * 1024 * 1024,
+        max_segment_bytes=int(os.environ.get("LIVE_MAX_SEGMENT_MB", "64")) * 1024 * 1024,
+        max_total_storage_bytes=(
+            int(os.environ.get("LIVE_MAX_TOTAL_STORAGE_MB", "2048")) * 1024 * 1024),
+        max_clip_bytes=(
+            int(os.environ.get("LIVE_MAX_CLIP_MB", "150")) * 1024 * 1024),
+        terminal_retention_seconds=int(
+            os.environ.get("LIVE_SESSION_RETENTION_SECONDS", "86400")),
+        analyze_segment=__import__("live_clipper").analyze_segment,
+        render_clip=__import__("live_clipper").render_live_clip,
+        event_pre_roll=float(os.environ.get("LIVE_CLIP_PRE_ROLL_SECONDS", "10")),
+        event_post_roll=float(os.environ.get("LIVE_CLIP_POST_ROLL_SECONDS", "8")),
+        event_min_clip_seconds=float(os.environ.get("LIVE_CLIP_MIN_SECONDS", "20")),
+        event_max_clip_seconds=float(os.environ.get("LIVE_CLIP_MAX_SECONDS", "60")),
+        event_min_score=float(os.environ.get("LIVE_EVENT_MIN_SCORE", "0.58")),
+        event_cooldown_seconds=float(os.environ.get("LIVE_EVENT_COOLDOWN_SECONDS", "25")),
+        max_clips_per_session=int(os.environ.get("LIVE_MAX_CLIPS_PER_SESSION", "20")),
+        reserve_minute=_reserve_live_minute if BILLING_ENABLED else None,
+        commit_reservation=_commit_live_reservation if BILLING_ENABLED else None,
+        release_reservation=_release_live_reservation if BILLING_ENABLED else None,
+    )
+    await _live_manager.recover()
     # Deliveries cut by the last instance (rendered, not delivered) need the
     # DB, which is up now.
     _start_pending_deliveries()
@@ -4409,12 +4554,85 @@ async def lifespan(app: FastAPI):
         _geoip.start(OUTPUT_DIR, wanted=lambda: bool(_queue_mode.slow_countries())
                      and not _queue_mode.killed())
     yield
+    if _live_manager is not None:
+        await _live_manager.stop_all()
     # Cleanup (optional: cancel worker)
     if BILLING_ENABLED:
         # Last chunk of this instance's log to storage (cloud/log_archive.py).
         await asyncio.to_thread(cloud.log_archive.flush)
 
 app = FastAPI(lifespan=lifespan)
+
+
+class LiveSessionCreate(BaseModel):
+    url: str = Field(..., min_length=8, max_length=2048)
+
+
+@app.post("/api/live-sessions")
+async def create_live_session(body: LiveSessionCreate, request: Request):
+    """Start bounded monitoring of a public clear HLS, DASH, or YouTube live source."""
+    from live_streams import LiveStreamError
+
+    if _live_manager is None:
+        raise HTTPException(status_code=503, detail="Live monitoring is starting. Retry shortly.")
+    user = await require_managed_entitlement(request)
+    owner_id = user.id if user is not None else await _owner_id(request)
+
+    async def reserve_initial(uid, session_id):
+        return await reserve_managed_action(request, 1, session_id, "live")
+
+    try:
+        return await _live_manager.start(
+            body.url, owner_id=owner_id,
+            reserve_initial=reserve_initial if BILLING_ENABLED else None)
+    except LiveStreamError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except HTTPException:
+        raise
+
+
+@app.get("/api/live-sessions/{session_id}")
+async def get_live_session(session_id: str, request: Request):
+    if _live_manager is None:
+        raise HTTPException(status_code=503, detail="Live monitoring is unavailable.")
+    record = await _live_manager.owner_record(session_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    await _assert_job_owner(request, record)
+    status = await _live_manager.status(session_id)
+    if status is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    return status
+
+
+@app.delete("/api/live-sessions/{session_id}")
+async def stop_live_session(session_id: str, request: Request):
+    if _live_manager is None:
+        raise HTTPException(status_code=503, detail="Live monitoring is unavailable.")
+    record = await _live_manager.owner_record(session_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    await _assert_job_owner(request, record)
+    result = await _live_manager.stop(session_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    return result
+
+
+@app.get("/api/live-sessions/{session_id}/clips/{clip_id}")
+async def get_live_clip(session_id: str, clip_id: str, request: Request):
+    if _live_manager is None:
+        raise HTTPException(status_code=503, detail="Live monitoring is unavailable.")
+    record = await _live_manager.owner_record(session_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    await _assert_job_owner(request, record)
+    path = await _live_manager.clip_path(session_id, clip_id)
+    if path is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    return FileResponse(
+        path, media_type="video/mp4", filename=f"snipzy-live-{clip_id}.mp4",
+        headers={"Cache-Control": "private, no-store"})
 
 
 class _QuietAccessLog(__import__("logging").Filter):
@@ -4890,6 +5108,17 @@ def _handle_job_line(job_id, line, remote=False):
     decoded_line = _scrub_secrets(line.strip())
     if not decoded_line:
         return
+    for marker in ("PIPELINE_STAGE_START ", "PIPELINE_STAGE_END "):
+        if decoded_line.startswith(marker):
+            try:
+                event = json.loads(decoded_line[len(marker):])
+                job = jobs.get(job_id)
+                if job and job.get("output_dir"):
+                    job["pipeline_state"] = _job_state.stage_event(
+                        job["output_dir"], event)
+            except (ValueError, TypeError, OSError):
+                pass
+            break
     # Internal marker: a clip finished its whole chain and this is the file to
     # serve for it. Consumed here like PROXY_BYTES so it never reaches the
     # user's log.
@@ -4905,6 +5134,10 @@ def _handle_job_line(job_id, line, remote=False):
                 plain = watermarked.is_marked(filename)
             if job_id in jobs and plain:
                 jobs[job_id].setdefault('ready_files', {})[int(index)] = filename
+                output_dir = jobs[job_id].get("output_dir")
+                if output_dir:
+                    jobs[job_id]["pipeline_state"] = _job_state.clip_ready(
+                        output_dir, int(index), filename)
         except ValueError:
             pass
         return
@@ -5059,12 +5292,18 @@ def _refresh_partial_result(job_id, output_dir):
         ready_files = (jobs.get(job_id) or {}).get('ready_files') or {}
         ready_clips = []
         for i, clip in enumerate(clips):
-            clip_filename = ready_files.get(i)
+            try:
+                render_index = max(0, int(clip.get('render_index', i)))
+            except (TypeError, ValueError):
+                render_index = i
+            clip_filename = (ready_files.get(render_index)
+                             or ready_files.get(str(render_index)))
             if not clip_filename:
                 continue
             clip_path = os.path.join(output_dir, clip_filename)
             if os.path.exists(clip_path) and os.path.getsize(clip_path) > 0:
                 clip['video_url'] = f"/videos/{job_id}/{clip_filename}"
+                clip['render_status'] = 'completed'
                 ready_clips.append(clip)
         if ready_clips:
             jobs[job_id]['result'] = {'clips': ready_clips, 'cost_analysis': cost_analysis}
@@ -5150,6 +5389,12 @@ async def _run_main(job_id, cmd, env, tick=None):
         cwd=os.getcwd(),
         preexec_fn=(_lower_priority if nice and launch[0] != "nice" else None),
     )
+    job = jobs.get(job_id)
+    if job is not None:
+        job["process"] = process
+        if job.get("cancel_requested"):
+            with suppress(Exception):
+                process.terminate()
     # We need to capture logs in a thread because Popen isn't async
     t_log = threading.Thread(target=enqueue_output, args=(process.stdout, job_id))
     t_log.daemon = True
@@ -5164,6 +5409,8 @@ async def _run_main(job_id, cmd, env, tick=None):
                 process.kill()
             except Exception:
                 pass
+            if job is not None:
+                job.pop("process", None)
             raise
         if time.time() - last_heartbeat >= HEARTBEAT_EVERY:
             _touch_manifest(job_id)
@@ -5173,6 +5420,8 @@ async def _run_main(job_id, cmd, env, tick=None):
     # The exit code can be read before the reader thread saw the last lines
     # (SOURCE_READY is printed right before the exit).
     await asyncio.to_thread(t_log.join, 5)
+    if job is not None:
+        job.pop("process", None)
     return process.returncode
 
 
@@ -5181,6 +5430,13 @@ async def run_job(job_id, job_data):
     if job_id in _remote_jobs:
         return await _run_job_remote(job_id, job_data)
 
+    if job_data.get("cancel_requested"):
+        job_data['status'] = 'cancelled'
+        job_data['logs'].append("Job cancelled before the worker started.")
+        job_data['pipeline_state'] = _job_state.set_state(
+            job_data['output_dir'], "CANCELLED")
+        return
+
     cmd = job_data['cmd']
     env = _job_encode_env(job_data['env'])
     if await _paid_proxy_budget_exceeded():
@@ -5188,7 +5444,26 @@ async def run_job(job_id, job_data):
         env.pop("PROXY_URL", None)
     output_dir = job_data['output_dir']
 
+    # Each child gets a private TEMP root inside its own job directory. This
+    # bounds otherwise scattered Python/FFmpeg intermediates and means cleanup
+    # can target only this attempt, leaving uploads and published clips alone.
+    try:
+        scratch_dir = _job_temp.create_attempt_dir(output_dir)
+    except (OSError, ValueError) as exc:
+        jobs[job_id]['status'] = 'failed'
+        jobs[job_id]['logs'].append(
+            f"Could not prepare private processing scratch space: {type(exc).__name__}.")
+        return
+    env['SNIPZY_JOB_TEMP_DIR'] = scratch_dir
+    env['TMPDIR'] = scratch_dir
+    env['TMP'] = scratch_dir
+    env['TEMP'] = scratch_dir
+    env['PROCESSING_TEMP_MAX_GB'] = os.environ.get(
+        'PROCESSING_TEMP_MAX_GB', str(_job_temp.DEFAULT_MAX_GB))
+
     jobs[job_id]['status'] = 'processing'
+    jobs[job_id]['pipeline_state'] = _job_state.set_state(
+        output_dir, "PROCESSING")
     jobs[job_id]['logs'].append("Job started by worker.")
     print(f"🎬 [run_job] Executing command for {job_id}: {' '.join(cmd)}")
 
@@ -5196,11 +5471,27 @@ async def run_job(job_id, job_data):
         returncode = await _run_main(
             job_id, cmd, env, tick=lambda: _refresh_partial_result(job_id, output_dir))
         _finish_job(job_id, returncode, output_dir)
+        if job_data.get("cancel_requested"):
+            job_data['status'] = 'cancelled'
+            job_data['logs'].append(
+                "Job cancelled. Clips that finished before cancellation remain available.")
+            job_data['pipeline_state'] = _job_state.set_state(
+                output_dir, "CANCELLED")
     except Exception as e:
-        jobs[job_id]['status'] = 'failed'
+        jobs[job_id]['status'] = ('cancelled' if job_data.get("cancel_requested")
+                                  else 'failed')
+        if job_data.get("cancel_requested"):
+            jobs[job_id]['pipeline_state'] = _job_state.set_state(
+                output_dir, "CANCELLED")
         # Exception text can embed URLs with credentials (e.g. the proxy URL
         # inside a yt-dlp/httpx error) — scrub before it reaches client logs.
         jobs[job_id]['logs'].append(_scrub_secrets(f"Execution error: {str(e)}"))
+    finally:
+        try:
+            _job_temp.cleanup_attempt_dir(output_dir, scratch_dir)
+        except OSError as exc:
+            jobs[job_id]['logs'].append(
+                f"Temporary processing cleanup failed: {type(exc).__name__}.")
 
 
 # --- A job rendered by the remote worker -------------------------------------
@@ -5234,7 +5525,9 @@ def _remote_eligible(job_id, priority) -> bool:
     if "twitch.tv" in parsed[0].lower():
         return False             # its viewer-clip signal needs this host's keys
     key = job['env'].get("GEMINI_API_KEY")
-    if not key or key != _server_gemini_key():
+    # BYOK credentials never leave the API host. A missing key is fine: the
+    # remote worker's local highlight fallback can still finish the job.
+    if key and key != _server_gemini_key():
         return False
     return os.path.exists(_manifest_path(job_id))
 
@@ -5295,6 +5588,8 @@ async def _run_job_remote(job_id, job_data):
     cmd = list(job_data['cmd'])
     output_dir = job_data['output_dir']
     jobs[job_id]['status'] = 'processing'
+    jobs[job_id]['pipeline_state'] = _job_state.set_state(
+        output_dir, "PROCESSING")
     jobs[job_id]['logs'].append("Job started by worker.")
     handed = False               # the worker was given the job (not just a claim)
     worker_stopped = False       # ...and gave it back because it is restarting
@@ -5332,6 +5627,12 @@ async def _run_job_remote(job_id, job_data):
         ready_at = time.time()
         returncode = None
         while returncode is None:
+            if job_data.get("cancel_requested"):
+                returncode = -15
+                jobs[job_id]['status'] = 'cancelled'
+                jobs[job_id]['logs'].append(
+                    "Job cancelled. Finished clips remain available.")
+                break
             await asyncio.sleep(2)
             if time.time() - last_heartbeat >= HEARTBEAT_EVERY:
                 _touch_manifest(job_id)
@@ -5354,6 +5655,10 @@ async def _run_job_remote(job_id, job_data):
                 jobs[job_id]['logs'].append(REMOTE_LOST_LOG)
                 return
         _finish_job(job_id, returncode, output_dir)
+        if job_data.get("cancel_requested"):
+            job_data['status'] = 'cancelled'
+            job_data['pipeline_state'] = _job_state.set_state(
+                output_dir, "CANCELLED")
         if returncode == 0:
             # The worker's run is the job: the transcript and scenes prepared
             # for it have no reader left (a failed run keeps them for the retry
@@ -5372,16 +5677,21 @@ async def _run_job_remote(job_id, job_data):
         # host starts from this host's files. On a cancel (the server is
         # stopping) it all stays: the next instance clears it on resume.
         ok = job_data.get('status') == 'completed'
+        cancelled = bool(job_data.get("cancel_requested"))
+        if cancelled:
+            job_data['status'] = 'cancelled'
+            job_data['pipeline_state'] = _job_state.set_state(
+                output_dir, "CANCELLED")
         if ok or not _stopping:
             # A job that completed is done with its worker even while this
             # instance is being stopped: no claim may outlive the job.
-            remote_worker.clear(output_dir, purge=not ok)
+            remote_worker.clear(output_dir, purge=not ok and not cancelled)
             # A worker being restarted hands its jobs back: they run again and
             # say nothing about the worker, so they do not trip the breaker
             # (a restart used to park the worker for its full 30 minutes).
             if handed and not worker_stopped:
                 _remote_outcome(ok)
-            if not ok:
+            if not ok and not cancelled:
                 # What the worker printed is not this host's diagnosis: the
                 # run that follows here writes the log the user, the retry
                 # rules and the alerts read.
@@ -5722,6 +6032,37 @@ async def _validate_source_url(url: str):
             "(youtube.com/watch?v=... or youtu.be/...)."))
 
 
+class SourceInspectRequest(BaseModel):
+    url: str
+
+
+@app.post("/api/source/inspect")
+async def inspect_source_endpoint(payload: SourceInspectRequest, request: Request):
+    """Return metadata for one public source; media downloads only after submit."""
+    source_url = payload.url.strip()
+    if DISABLE_YOUTUBE_URL:
+        from urllib.parse import urlparse
+        host = (urlparse(source_url).hostname or "").lower().rstrip(".")
+        if host == "youtube.com" or host.endswith(".youtube.com") or host == "youtu.be":
+            raise HTTPException(status_code=403, detail=(
+                "YouTube URL ingest is disabled on this deployment. Please upload a video you own."))
+
+    client_host = request.client.host if request.client else "unknown"
+    _check_probe_rate(f"source-inspect:{client_host}")
+    try:
+        from source_adapters import SourceInspectionError, inspect_source
+        result = await asyncio.wait_for(
+            asyncio.to_thread(inspect_source, source_url, MIN_SOURCE_SECONDS),
+            timeout=30,
+        )
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=504, detail=(
+            "Source inspection timed out. Try again or upload a video you are authorized to use."))
+    except SourceInspectionError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    return result
+
+
 async def _quality_gate(url: str, force_low: bool):
     """Run the pre-flight probe: raises 400 for a too-short source, returns
     the needs_confirmation response for a low-resolution one, else None."""
@@ -5996,7 +6337,6 @@ class EstimateRequest(BaseModel):
     seconds: Optional[float] = None  # a local file: the browser read its duration
 
 
-
 # The cost line under the link box waits at most this long for the probe.
 ESTIMATE_PROBE_TIMEOUT = _int_env("ESTIMATE_PROBE_TIMEOUT", 20)
 
@@ -6075,12 +6415,13 @@ async def process_endpoint(
     source_end: Optional[str] = Form(None),
 ):
     api_key = await resolve_gemini(request)
-    if not api_key and not (llm_backend.active() and not BILLING_ENABLED):
-        # Self-host with an OpenAI-compatible server configured needs no
-        # Google key for the core pipeline: the moment picker runs there and
-        # the frame-based stages degrade on their own (layout_picker returns
-        # "none", silent videos fail with a message that says why).
-        raise gemini_missing_error()
+    # Clip generation has a local transcript/timeline fallback, so a Gemini
+    # key is optional. Hosted access still requires an entitled account; the
+    # model credential and the user's right to run a job are separate checks.
+    if BILLING_ENABLED:
+        user = await _user_from_request(request)
+        if not managed_keys.has_active_entitlement(user):
+            raise gemini_missing_error()
 
     ack_flag = str(acknowledged).lower() in ("1", "true", "yes")
     force_low = str(force_low_quality).lower() in ("1", "true", "yes")
@@ -6191,7 +6532,7 @@ async def process_endpoint(
     if api_key:
         env["GEMINI_API_KEY"] = api_key # Override with key from request
     else:
-        env.pop("GEMINI_API_KEY", None)  # local-LLM job: main.py must not find a stale key
+        env.pop("GEMINI_API_KEY", None)  # no-key job uses local highlight detection
     # The stdio fix above only covers this process. main.py prints an emoji on
     # its first line and configures nothing, so on a cp1252 console the child
     # still dies before it renders anything -- the server starts and every job
@@ -6422,6 +6763,8 @@ async def process_endpoint(
         # A free-plan job paid with top-up minutes queues with the paid plans.
         'topup': bool(getattr(request.state, "queue_topup", False)),
     }
+    jobs[job_id]['pipeline_state'] = _job_state.initialize(
+        job_output_dir, job_id)
     _end_job_dir(job_id)  # `jobs` keeps it live now
 
     # Persist the owner so recovered jobs keep their multi-tenant guard after a
@@ -6478,7 +6821,8 @@ def _job_view_from_disk(job_id):
         except OSError:
             kind = ""
         return {'status': 'failed', 'logs': _TimedLog([_expired_log(kind)]),
-                'user_id': owner, 'result': None, 'queue_expired': True}
+                'user_id': owner, 'result': None, 'queue_expired': True,
+                'pipeline_state': _job_state.read(job_path)}
     if m is None:
         if glob.glob(os.path.join(job_path, "*_metadata.json")):
             _recover_jobs_from_disk()
@@ -6492,6 +6836,7 @@ def _job_view_from_disk(job_id):
         'logs': _TimedLog(["♻️ The server was updated; your video continues on the new instance."]),
         'user_id': (int(owner) if isinstance(owner, str) and owner.isdigit() else owner),
         'result': None,
+        'pipeline_state': _job_state.read(job_path),
     }
 
 
@@ -6559,6 +6904,7 @@ def _status_signature(job_id, job):
     return (_presented_status(job_id, job), len(job.get('logs') or ()),
             len(clips) if isinstance(clips, list) else -1,
             json.dumps(job.get('partial'), sort_keys=True, default=str),
+            json.dumps(job.get('pipeline_state'), sort_keys=True, default=str),
             str(job.get('user_id')))
 
 
@@ -6568,6 +6914,7 @@ def _status_snapshot(job_id, job):
     return {"instance": INSTANCE_ID,
             "owner": None if owner is None else str(owner),
             "status": _presented_status(job_id, job),
+            "pipeline_state": job.get("pipeline_state"),
             "logs": lines, "log_times": times,
             "result": job.get('result'), "partial": job.get('partial')}
 
@@ -6692,6 +7039,7 @@ async def _status_from_snapshot(request, snap, queue):
     status = snap.get("status")
     return {
         "status": status,
+        "pipeline_state": snap.get("pipeline_state"),
         "logs": snap.get("logs") or [],
         "log_times": snap.get("log_times"),
         "result": _with_download_urls(snap.get("result")),
@@ -6715,6 +7063,8 @@ async def get_status(job_id: str, request: Request):
     _logs_view = _visible_logs_timed(job['logs'])
     return {
         "status": _presented_status(job_id, job),
+        "pipeline_state": job.get("pipeline_state") or (
+            _job_state.read(job["output_dir"]) if job.get("output_dir") else None),
         "logs": _logs_view[0],
         # When each line arrived (epoch seconds, parallel to "logs"), or None.
         "log_times": _logs_view[1],
@@ -6725,6 +7075,51 @@ async def get_status(job_id: str, request: Request):
         # offer), so the dashboard can say so next to the clips.
         "partial": job.get('partial'),
     }
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+async def cancel_job(job_id: str, request: Request):
+    """Cancel queued or active processing while preserving already ready clips."""
+    if not _JOB_ID_RE.match(job_id or ""):
+        raise HTTPException(status_code=404, detail="Job not found")
+    job = jobs.get(job_id) or _job_view_from_disk(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    await _assert_job_owner(request, job)
+    status = job.get("status")
+    if status == "cancelled":
+        return {"job_id": job_id, "status": "cancelled"}
+    if status in ("completed", "failed"):
+        raise HTTPException(status_code=409, detail="This job has already finished.")
+
+    job["cancel_requested"] = True
+    output_dir = job.get("output_dir") or os.path.join(OUTPUT_DIR, job_id)
+    if status == "queued":
+        entries = [entry for entry in job_queue._queue if len(entry) >= 3 and entry[2] == job_id]
+        if entries:
+            job_queue._queue[:] = [entry for entry in job_queue._queue
+                                   if len(entry) < 3 or entry[2] != job_id]
+            heapq.heapify(job_queue._queue)
+            for _ in entries:
+                job_queue.task_done()
+            _queue_changed()
+            job["status"] = "cancelled"
+            job.setdefault("logs", _TimedLog()).append("Job cancelled while queued.")
+            job["pipeline_state"] = _job_state.set_state(output_dir, "CANCELLED")
+            _clear_resume_manifest(job_id)
+            _begin_delivery(job_id, job)
+            asyncio.create_task(_deliver_job(job_id, job))
+            return {"job_id": job_id, "status": "cancelled"}
+
+    job.setdefault("logs", _TimedLog()).append("Cancellation requested; stopping at a safe process boundary.")
+    process = job.get("process")
+    if process is not None and process.poll() is None:
+        try:
+            await asyncio.to_thread(process.terminate)
+        except Exception as exc:
+            raise HTTPException(status_code=503,
+                                detail=f"Could not stop the worker ({type(exc).__name__}).")
+    return {"job_id": job_id, "status": "cancelling"}
 
 
 def _locate_source(job_id: str):
@@ -7101,12 +7496,30 @@ async def _restore_job_files(job_id: str, proj, user_id: str) -> bool:
         with open(json_files[0], 'r') as f:
             data = json.load(f)
         base_name = os.path.basename(json_files[0]).replace('_metadata.json', '')
-        clips = data.get('shorts', [])
-        for i, clip in enumerate(clips):
-            if not clip.get('video_url'):
-                clip['video_url'] = (
-                    f"/videos/{job_id}/"
-                    f"{_canonical_clip_file(job_dir, base_name, i)}")
+        saved_review = {}
+        for state_clip in (proj.state or {}).get("clips", []):
+            if not isinstance(state_clip, dict):
+                continue
+            try:
+                saved_index = int(state_clip.get(
+                    "render_index", state_clip.get("index")))
+            except (TypeError, ValueError):
+                continue
+            review_fields = {k: state_clip[k] for k in
+                             ("title", "description", "approval_status")
+                             if k in state_clip}
+            if review_fields:
+                saved_review[saved_index] = review_fields
+        review_changed = False
+        for pos, clip in enumerate(data.get("shorts", [])):
+            saved = saved_review.get(_review_render_index(clip, pos))
+            if saved:
+                clip.update(saved)
+                review_changed = True
+        if review_changed:
+            write_json_atomic(json_files[0], data, indent=2)
+        clips, _missing = _clips_actually_rendered(
+            job_id, job_dir, base_name, data.get('shorts', []))
         if any(watermarked.is_marked(c.get("server_file") or "")
                for c in (proj.state or {}).get("clips", [])):
             watermarked.mark_job(job_dir)
@@ -9161,6 +9574,254 @@ async def translate_clip(
         "new_video_url": f"/videos/{req.job_id}/{output_filename}"
     }
 
+CLIP_APPROVAL_STATES = frozenset({"PENDING", "APPROVED", "REJECTED"})
+
+
+class ClipReviewEdit(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    description: str = Field(max_length=5000)
+
+
+class ClipApprovalUpdate(BaseModel):
+    status: Literal["PENDING", "APPROVED", "REJECTED"]
+
+
+class BulkClipApprovalUpdate(BaseModel):
+    clip_indices: List[int] = Field(min_length=1, max_length=100)
+    status: Literal["PENDING", "APPROVED", "REJECTED"]
+
+
+def _review_render_index(clip, fallback):
+    try:
+        return max(0, int(clip.get("render_index", fallback)))
+    except (TypeError, ValueError, AttributeError):
+        return fallback
+
+
+def _review_fields(clip):
+    status = str(clip.get("approval_status") or "PENDING").upper()
+    if status not in CLIP_APPROVAL_STATES:
+        status = "PENDING"
+    title = str(clip.get("title") or clip.get("video_title_for_youtube_short")
+                or clip.get("video_title") or "").strip()
+    description = str(clip.get("description")
+                      or clip.get("video_description_for_instagram")
+                      or clip.get("video_description_for_tiktok")
+                      or clip.get("video_description_for_youtube") or "").strip()
+    try:
+        duration = float(clip.get("duration"))
+    except (TypeError, ValueError):
+        try:
+            duration = max(0.0, float(clip.get("end", 0)) - float(clip.get("start", 0)))
+        except (TypeError, ValueError):
+            duration = None
+    return {
+        "approval_status": status,
+        "title": title,
+        "description": description,
+        "duration": duration,
+        "highlight_score": clip.get("quality_score", clip.get("predicted_score")),
+        "highlight_reason": clip.get("highlight_reason") or clip.get("why") or "",
+        "transcript_excerpt": clip.get("transcript") or "",
+    }
+
+
+async def _assert_clip_review_owner(request, job_id, record):
+    """A review write requires an identifiable owner in shared/cloud mode."""
+    if not BILLING_ENABLED:
+        return
+    owner = record.get("user_id") if isinstance(record, dict) else None
+    if owner is None:
+        owner = await _media_owner("videos", job_id)
+    caller = await _owner_id_from_request(request)
+    if owner is None or caller is None or str(caller) != str(owner):
+        raise HTTPException(status_code=404, detail="Not found")
+
+
+async def _clip_review_context(request, job_id):
+    if not _JOB_ID_RE.fullmatch(job_id or ""):
+        raise HTTPException(status_code=404, detail="Job not found")
+    record = jobs.get(job_id) or _job_view_from_disk(job_id)
+    if record is None and BILLING_ENABLED:
+        await _assert_clip_review_owner(request, job_id, None)
+    elif record is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    await _assert_clip_review_owner(request, job_id, record)
+
+    if not await _ensure_job_files(job_id, request):
+        # Self-host jobs are already recovered from metadata above. In cloud,
+        # _ensure_job_files may have reconstructed the record from the library.
+        if not glob.glob(os.path.join(OUTPUT_DIR, job_id, "*_metadata.json")):
+            raise HTTPException(status_code=404, detail="Project metadata not found")
+    record = jobs.get(job_id) or record
+    output_dir = os.path.realpath(os.path.join(OUTPUT_DIR, job_id))
+    if os.path.dirname(output_dir) != os.path.realpath(OUTPUT_DIR):
+        raise HTTPException(status_code=404, detail="Job not found")
+    metadata_files = glob.glob(os.path.join(output_dir, "*_metadata.json"))
+    if not metadata_files:
+        raise HTTPException(status_code=404, detail="Project metadata not found")
+    metadata_path = metadata_files[0]
+    try:
+        with open(metadata_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        raise HTTPException(status_code=500, detail="Project metadata could not be read")
+    clips = data.get("shorts")
+    if not isinstance(clips, list):
+        raise HTTPException(status_code=500, detail="Project clips are invalid")
+
+    # Project.state is the existing cloud persistence layer for data that is
+    # not part of the archived render itself. Merge it over older metadata so
+    # review decisions survive an R2 restore without changing old JSON files.
+    if BILLING_ENABLED and record and record.get("user_id"):
+        try:
+            saved = await cloud.videos.clip_review_state(record["user_id"], job_id)
+        except Exception as exc:
+            print(f"⚠️ Review state lookup failed for {job_id}: {type(exc).__name__}")
+            raise HTTPException(status_code=503, detail="Review state is temporarily unavailable")
+        for pos, clip in enumerate(clips):
+            fields = saved.get(_review_render_index(clip, pos))
+            if fields:
+                clip.update(fields)
+    return record, output_dir, metadata_path, data
+
+
+def _clip_by_render_index(clips, render_index):
+    for pos, clip in enumerate(clips):
+        if _review_render_index(clip, pos) == render_index:
+            return pos, clip
+    raise HTTPException(status_code=404, detail="Clip not found")
+
+
+def _rendered_review_index_set(job_id, output_dir, metadata_path, clips):
+    base_name = os.path.basename(metadata_path).replace("_metadata.json", "")
+    rendered, _missing = _clips_actually_rendered(job_id, output_dir, base_name, clips)
+    return {_review_render_index(c, i) for i, c in enumerate(rendered)}
+
+
+def _sync_review_fields_to_job(job_id, updates):
+    job = jobs.get(job_id)
+    if not isinstance(job, dict):
+        return
+    result_clips = ((job.get("result") or {}).get("clips") or [])
+    for pos, clip in enumerate(result_clips):
+        render_index = _review_render_index(clip, pos)
+        if render_index in updates:
+            clip.update(updates[render_index])
+
+
+async def _save_clip_review_updates(job_id, record, output_dir, metadata_path,
+                                    data, updates):
+    data["shorts"] = data.get("shorts") or []
+    write_json_atomic(metadata_path, data, indent=2)
+    _sync_review_fields_to_job(job_id, updates)
+    if BILLING_ENABLED and record and record.get("user_id"):
+        try:
+            await cloud.videos.update_clip_reviews(
+                record["user_id"], job_id,
+                [{"render_index": i, **fields} for i, fields in updates.items()],
+                metadata_path)
+        except Exception as exc:
+            print(f"⚠️ Review state save failed for {job_id}: {type(exc).__name__}")
+            raise HTTPException(status_code=503, detail="Review state could not be saved")
+
+
+def _review_clip_response(clip, fallback):
+    result = dict(clip)
+    result["clip_index"] = _review_render_index(clip, fallback)
+    result.update(_review_fields(clip))
+    return result
+
+
+@app.get("/api/clips/{job_id}")
+async def list_review_clips(job_id: str, request: Request):
+    """List only successfully rendered clips with persisted review fields."""
+    record, output_dir, metadata_path, data = await _clip_review_context(request, job_id)
+    _ = record
+    rendered, _missing = _clips_actually_rendered(
+        job_id, output_dir,
+        os.path.basename(metadata_path).replace("_metadata.json", ""),
+        data["shorts"])
+    output = []
+    for clip in rendered:
+        output.append(_review_clip_response(clip, clip.get("render_index", 0)))
+    return {"clips": output}
+
+
+@app.patch("/api/clips/{job_id}/{clip_index}")
+async def update_review_clip(job_id: str, clip_index: int, payload: ClipReviewEdit,
+                             request: Request):
+    title = payload.title.strip()
+    if not title:
+        raise HTTPException(status_code=422, detail="Title must not be blank")
+    lock = _rerender_locks.setdefault(job_id, asyncio.Lock())
+    async with lock:
+        record, output_dir, metadata_path, data = await _clip_review_context(request, job_id)
+        pos, clip = _clip_by_render_index(data["shorts"], clip_index)
+        rendered_indices = _rendered_review_index_set(
+            job_id, output_dir, metadata_path, data["shorts"])
+        if clip_index not in rendered_indices:
+            raise HTTPException(status_code=404, detail="Rendered clip not found")
+        description = payload.description.strip()
+        clip.update({"title": title, "description": description})
+        await _save_clip_review_updates(
+            job_id, record, output_dir, metadata_path, data,
+            {clip_index: {"title": title, "description": description}})
+        return {"clip": _review_clip_response(clip, pos)}
+
+
+@app.put("/api/clips/{job_id}/{clip_index}/approval")
+async def set_clip_approval(job_id: str, clip_index: int,
+                            payload: ClipApprovalUpdate, request: Request):
+    lock = _rerender_locks.setdefault(job_id, asyncio.Lock())
+    async with lock:
+        record, output_dir, metadata_path, data = await _clip_review_context(request, job_id)
+        pos, clip = _clip_by_render_index(data["shorts"], clip_index)
+        if clip_index not in _rendered_review_index_set(
+                job_id, output_dir, metadata_path, [clip]):
+            raise HTTPException(status_code=404, detail="Rendered clip not found")
+        clip["approval_status"] = payload.status
+        review = {"approval_status": payload.status,
+                  "title": _review_fields(clip)["title"],
+                  "description": _review_fields(clip)["description"]}
+        await _save_clip_review_updates(
+            job_id, record, output_dir, metadata_path, data, {clip_index: review})
+        return {"clip": _review_clip_response(clip, pos)}
+
+
+@app.post("/api/clips/{job_id}/approval/bulk")
+async def bulk_set_clip_approval(job_id: str, payload: BulkClipApprovalUpdate,
+                                 request: Request):
+    if len(set(payload.clip_indices)) != len(payload.clip_indices):
+        raise HTTPException(status_code=422, detail="clip_indices must be unique")
+    lock = _rerender_locks.setdefault(job_id, asyncio.Lock())
+    async with lock:
+        record, output_dir, metadata_path, data = await _clip_review_context(request, job_id)
+        rendered_indices = _rendered_review_index_set(
+            job_id, output_dir, metadata_path, data["shorts"])
+        selected = {}
+        for clip_index in payload.clip_indices:
+            pos, clip = _clip_by_render_index(data["shorts"], clip_index)
+            if clip_index not in rendered_indices:
+                raise HTTPException(status_code=404,
+                                    detail=f"Rendered clip {clip_index} not found")
+            clip["approval_status"] = payload.status
+            fields = _review_fields(clip)
+            selected[clip_index] = {
+                "approval_status": payload.status,
+                "title": fields["title"],
+                "description": fields["description"],
+                "_clip": clip,
+                "_pos": pos,
+            }
+        updates = {i: {k: v for k, v in fields.items() if not k.startswith("_")}
+                   for i, fields in selected.items()}
+        await _save_clip_review_updates(
+            job_id, record, output_dir, metadata_path, data, updates)
+        return {"updated": len(selected), "clips": [
+            _review_clip_response(v["_clip"], v["_pos"]) for v in selected.values()]}
+
+
 class SocialPostRequest(BaseModel):
     job_id: str
     clip_index: int
@@ -9172,6 +9833,20 @@ class SocialPostRequest(BaseModel):
     description: Optional[str] = None
     scheduled_date: Optional[str] = None # ISO-8601 string
     timezone: Optional[str] = "UTC"
+
+
+async def _effective_clip_approval(job_id, job, clip, clip_index):
+    status = str((clip or {}).get("approval_status") or "PENDING").upper()
+    if BILLING_ENABLED and job.get("user_id"):
+        render_index = _review_render_index(clip, clip_index)
+        try:
+            saved = await cloud.videos.clip_review_state(job["user_id"], job_id)
+        except Exception as exc:
+            print(f"⚠️ Approval lookup failed for {job_id}: {type(exc).__name__}")
+            raise HTTPException(status_code=503, detail="Clip approval is temporarily unavailable")
+        persisted = saved.get(render_index) or {}
+        status = str(persisted.get("approval_status") or status).upper()
+    return status if status in CLIP_APPROVAL_STATES else "PENDING"
 
 import httpx
 
@@ -9308,6 +9983,13 @@ async def post_to_socials(req: SocialPostRequest, request: Request):
     await _assert_job_owner(request, job)
     if 'result' not in job or 'clips' not in job['result']:
         raise HTTPException(status_code=400, detail="Job result not available")
+    clips = job['result']['clips']
+    if req.clip_index < 0 or req.clip_index >= len(clips):
+        raise HTTPException(status_code=404, detail="Clip not found")
+    clip = clips[req.clip_index]
+    if await _effective_clip_approval(req.job_id, job, clip, req.clip_index) != "APPROVED":
+        raise HTTPException(status_code=409,
+                            detail="Approve this clip before selecting it for publishing")
     await _check_social_post_rate(request)
 
     if BILLING_ENABLED and forced_profile:
@@ -9322,7 +10004,6 @@ async def post_to_socials(req: SocialPostRequest, request: Request):
 
     free_claim, free_left = await _claim_free_post(request, req.job_id)
     try:
-        clip = job['result']['clips'][req.clip_index]
         # Video URL is relative /videos/..., we need absolute file path
         # clip['video_url'] is like "/videos/{job_id}/{filename}"
         # We constructed it as: f"/videos/{job_id}/{clip_filename}"

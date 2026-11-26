@@ -17,6 +17,14 @@ import pytest
 import remote_worker as rw
 
 
+def test_remote_worker_compose_does_not_require_gemini():
+    compose = os.path.join(os.path.dirname(os.path.dirname(__file__)),
+                           "docker-compose.worker.yml")
+    text = open(compose, encoding="utf-8").read()
+    assert "GEMINI_API_KEY: ${GEMINI_API_KEY:-}" in text
+    assert "GEMINI_API_KEY: ${GEMINI_API_KEY:?" not in text
+
+
 # --- what crosses the wire --------------------------------------------------
 
 def test_job_options_keep_settings_and_drop_credentials():
@@ -400,6 +408,12 @@ def _claim(m, monkeypatch):
     monkeypatch.setattr(m, "run_job_wrapper", lambda jid: started.append(jid))
     monkeypatch.setattr(m.asyncio, "create_task", lambda coro: None)
     return m._claim_remote_job("w1"), started
+
+
+def test_no_gemini_key_does_not_prevent_remote_local_selection(api, monkeypatch):
+    job_id, _ = _queued(api, key=None, enqueue=False)
+    monkeypatch.setattr(api, "_server_gemini_key", lambda: None)
+    assert api._remote_eligible(job_id, 2)
 
 
 def test_nothing_is_claimed_while_the_gpu_has_room(api, monkeypatch):

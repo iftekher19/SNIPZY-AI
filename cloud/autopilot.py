@@ -229,6 +229,13 @@ def clean_platforms(values) -> List[str]:
     return [p for p in PUBLISH_PLATFORMS if p in wanted]
 
 
+def approved_clips(clips):
+    """Only explicitly approved results are eligible for automatic selection."""
+    return [clip for clip in (clips or [])
+            if isinstance(clip, dict)
+            and str(clip.get("approval_status") or "PENDING").upper() == "APPROVED"]
+
+
 def eligible(user) -> bool:
     """Autopilot is part of the paid plans (it spends minutes on its own)."""
     return bool(user is not None and getattr(user, "entitled", False)
@@ -728,7 +735,8 @@ async def on_job_finished(job_id: str, job: dict, failure_reason: Optional[str] 
     to_post = []
     if prefs and prefs.autopublish and platforms:
         n = max(0, min(MAX_CLIPS_TO_PUBLISH, prefs.clips_to_publish or DEFAULT_CLIPS_TO_PUBLISH))
-        to_post = rank_clips(clips, n)
+        eligible_clips = approved_clips(clips)
+        to_post = [eligible_clips[i] for i in rank_clips(eligible_clips, n)]
 
     # Our own email replaces the generic "clips ready" one for this job.
     job["email_sent"] = True
@@ -747,11 +755,11 @@ async def on_job_finished(job_id: str, job: dict, failure_reason: Optional[str] 
         profile = await _profile_for(user_id)
         output_dir = job.get("output_dir") or ""
         items = []
-        for i in to_post:
-            rel = clips[i].get("video_url") or ""
+        for clip in to_post:
+            rel = clip.get("video_url") or ""
             path = os.path.join(output_dir, os.path.basename(rel))
             if rel and os.path.exists(path):
-                items.append((clips[i], path))
+                items.append((clip, path))
         if profile and items:
             task = asyncio.create_task(_publish(run_id, profile, items, platforms, prefs))
             _bg_tasks.add(task)

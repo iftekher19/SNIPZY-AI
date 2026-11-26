@@ -38,6 +38,11 @@ from subtitles import (
     WHISPER_TRANSCRIBE_PARAMS,
     merge_continuation_words,
 )
+from pipeline_timing import stage as pipeline_stage
+
+# Shared within a worker process: ASR and video reframe must not initialize or
+# execute CUDA workloads at the same time on 4 GB consumer GPUs.
+GPU_PIPELINE_LOCK = threading.RLock()
 
 PARAKEET_MODEL_ID = "nemo-parakeet-tdt-0.6b-v3"
 
@@ -253,7 +258,7 @@ def _whisper_device():
     return "cpu" if _whisper_force_cpu else get_whisper_config()["device"]
 
 
-def _run_whisper_once(media_path, **params):
+def _run_whisper_once(media_path, _audio=None, on_segment=None, **params):
     # A CPU decode keeps the host slot: the process still holds its CUDA
     # context (~825 MB) until it exits, so the slot still stands for memory
     # on the card. Handing it back let the next process in, which hit the
@@ -266,19 +271,29 @@ def _run_whisper_once(media_path, **params):
     # being dropped underneath it.
     with gate:
         model, _device = _get_whisper_model()
-        segments, info = model.transcribe(media_path, **params)
+        segments, info = model.transcribe(
+            media_path if _audio is None else _audio, **params)
         progress = _TranscribeProgress(getattr(info, "duration", 0))
         materialized = []
         for segment in segments:
             materialized.append(segment)
             progress.update(segment.end)
+            if on_segment is not None:
+                try:
+                    on_segment({
+                        "start": float(segment.start), "end": float(segment.end),
+                        "text": str(segment.text or ""), "words": [],
+                    })
+                except Exception as callback_error:
+                    print(f"[ASR] Incremental progress callback failed ({type(callback_error).__name__}).",
+                          flush=True)
         # VAD trims trailing silence, so the last segment can end short of the
         # media duration — force the 100% line.
         progress.update(progress.total)
         return materialized, info
 
 
-def run_whisper_transcription(media_path, **params):
+def run_whisper_transcription(media_path, audio_waveform=None, on_segment=None, **params):
     """Transcribe and FULLY materialize the segments inside the GPU gate.
 
     faster-whisper returns a lazy generator — decoding happens while
@@ -290,10 +305,43 @@ def run_whisper_transcription(media_path, **params):
     models, so a job must degrade instead of dying when VRAM runs out.
     """
     global _whisper_model, _whisper_force_cpu
+    cfg = get_whisper_config()
+    effective_device = _whisper_device()
+    stage_name = ("faster_whisper_cuda_transcription" if effective_device == "cuda"
+                  else "faster_whisper_cpu_transcription")
+    print(
+        f"ASR_CONFIG model={cfg['model_size']} device={effective_device} "
+        f"compute_type={cfg['compute_type'] if effective_device == 'cuda' else 'int8'} "
+        f"beam_size={params.get('beam_size', 'default')}",
+        flush=True,
+    )
+    # Decode once outside the model call so logs separate media/audio work
+    # from GPU inference. Reuse this waveform on CPU fallback rather than
+    # decoding the same source a second time.
+    if audio_waveform is None:
+        with pipeline_stage("audio_extraction"):
+            try:
+                from faster_whisper.audio import decode_audio
+                audio = decode_audio(media_path)
+            except ImportError:
+                # Allows integrations that provide the WhisperModel API without
+                # Faster-Whisper's private audio module to retain the path-based
+                # decode contract. A normal installed Faster-Whisper build uses
+                # the explicit decode path above.
+                audio = media_path
+    else:
+        audio = audio_waveform
     try:
-        return _run_whisper_once(media_path, **params)
-    except RuntimeError as e:
-        if _whisper_force_cpu or "cuda" not in str(e).lower():
+        with pipeline_stage(stage_name):
+            return _run_whisper_once(media_path, _audio=audio, on_segment=on_segment, **params)
+    except (RuntimeError, OSError, ImportError) as e:
+        # CTranslate2 reports CUDA initialization failures inconsistently:
+        # CUDA driver errors mention "CUDA", while missing shared libraries
+        # can mention only cuDNN/cuBLAS or arrive as OSError/ImportError.
+        message = str(e).lower()
+        gpu_runtime_error = any(token in message for token in
+                                ("cuda", "cudnn", "cublas", "gpu"))
+        if _whisper_force_cpu or not gpu_runtime_error:
             raise
         if _gpu_only:
             with _whisper_lock:
@@ -303,11 +351,14 @@ def run_whisper_transcription(media_path, **params):
         _whisper_force_cpu = True
         with _whisper_lock:
             _whisper_model = None  # drop the GPU model to release its VRAM
-        return _run_whisper_once(media_path, **params)
+        with pipeline_stage("faster_whisper_cpu_fallback"):
+            return _run_whisper_once(media_path, _audio=audio, on_segment=on_segment, **params)
 
 
-def _transcribe_with_whisper(media_path):
-    segments, info = run_whisper_transcription(media_path, **WHISPER_TRANSCRIBE_PARAMS)
+def _transcribe_with_whisper(media_path, audio_waveform=None, on_segment=None):
+    segments, info = run_whisper_transcription(
+        media_path, audio_waveform=audio_waveform, on_segment=on_segment,
+        **WHISPER_TRANSCRIBE_PARAMS)
 
     out_segments = []
     text_parts = []
@@ -571,8 +622,9 @@ def _extract_wav(media_path):
         "ffmpeg", "-y", "-loglevel", "error", "-i", media_path,
         "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav_path,
     ]
-    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL,
-                   stderr=subprocess.PIPE, timeout=1800)
+    with pipeline_stage("audio_extraction"):
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.PIPE, timeout=1800)
     return wav_path
 
 
@@ -845,7 +897,7 @@ def media_seconds(media_path):
         return None
 
 
-def transcribe_media(media_path):
+def transcribe_media(media_path, audio_waveform=None, on_segment=None):
     """Transcribe with the configured backend, falling back to whisper."""
     # Silent videos (AI-generated clips, muted screen recordings) have no audio
     # stream; every ASR backend then crashes deep inside libav with an opaque
@@ -877,4 +929,5 @@ def transcribe_media(media_path):
         except Exception as e:
             print(f"⚠️ [ASR] could not release parakeet ({type(e).__name__}: {e})")
 
-    return _transcribe_with_whisper(media_path)
+    return _transcribe_with_whisper(media_path, audio_waveform=audio_waveform,
+                                    on_segment=on_segment)

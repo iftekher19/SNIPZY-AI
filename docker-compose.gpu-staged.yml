@@ -1,0 +1,23 @@
+services:
+  backend-staged:
+    image: openshorts-backend:exit-fix-test
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        # Keep the full GPU renderer disabled; Faster-Whisper gets its CUDA 12
+        # runtime libraries independently and uses float32 on the GTX 1050 Ti.
+        GPU: "0"
+        WHISPER_GPU: "1"
+    container_name: snipzy-backend-exit-fix-test
+    gpus: all
+    environment:
+      FFMPEG_ENCODER: auto
+      WHISPER_DEVICE: cuda
+      WHISPER_COMPUTE: float32
+      WHISPER_MODEL: small
+      WHISPER_BEAM_SIZE: "2"
+      ASR_GPU_CONCURRENCY: "1"
+    ports:
+      - "8002:8000"
+    restart: unless-stopped

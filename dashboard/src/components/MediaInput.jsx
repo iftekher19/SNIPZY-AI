@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Link2, Upload, FileVideo, X, Info, Loader2, ChevronDown } from 'lucide-react';
 import { track } from '../lib/analytics';
 import { getApiUrl } from '../config';
+import { apiFetch } from '../lib/api';
 import SourceCost from './SourceCost';
 import { useAuth } from '../contexts/AuthContext';
 import { FREE_CLIPS_PER_VIDEO, FREE_CLIPS_QUIET, MAX_CLIPS_PER_VIDEO } from '../lib/clipProgress';
@@ -32,12 +33,22 @@ const readVideoDuration = (file) => new Promise((resolve) => {
     } catch { resolve(null); }
 });
 
+const formatDuration = (seconds) => {
+    if (!Number.isFinite(seconds) || seconds < 0) return 'Duration unavailable';
+    const total = Math.floor(seconds);
+    return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+};
+
 export default function MediaInput({ onProcess, isProcessing }) {
     const { plan } = useAuth();
     const [youtubeUrlEnabled, setYoutubeUrlEnabled] = useState(true);
     // File upload is the primary path; the link is secondary.
     const [mode, setMode] = useState('file'); // 'file' | 'url'
     const [url, setUrl] = useState('');
+    const [sourceInfo, setSourceInfo] = useState(null);
+    const [inspectedUrl, setInspectedUrl] = useState('');
+    const [inspectingSource, setInspectingSource] = useState(false);
+    const [sourceError, setSourceError] = useState('');
     const [file, setFile] = useState(null);
     const [fileSeconds, setFileSeconds] = useState(null);
     const fileTooShort = fileSeconds != null && fileSeconds < MIN_SOURCE_SECONDS;
@@ -74,6 +85,35 @@ export default function MediaInput({ onProcess, isProcessing }) {
         try { return localStorage.getItem('os_layout') || 'auto'; } catch { return 'auto'; }
     });
     const infoRef = useRef(null);
+
+    const inspectSource = async () => {
+        const submittedUrl = url.trim();
+        if (!submittedUrl || inspectingSource) return;
+        setInspectingSource(true);
+        setSourceInfo(null);
+        setInspectedUrl('');
+        setSourceError('');
+        try {
+            const response = await apiFetch('/api/source/inspect', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ url: submittedUrl }),
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                throw new Error(typeof data.detail === 'string' ? data.detail : 'Could not inspect this link.');
+            }
+            setSourceInfo(data);
+            setInspectedUrl(submittedUrl);
+            if (data.processing_eligible === false) {
+                setSourceError(`This source is shorter than the ${data.minimum_duration_seconds}s minimum.`);
+            }
+        } catch (error) {
+            setSourceError(error instanceof Error ? error.message : 'Could not inspect this link.');
+        } finally {
+            setInspectingSource(false);
+        }
+    };
 
     // Close the compatibility popover on any outside click.
     useEffect(() => {
@@ -129,6 +169,13 @@ export default function MediaInput({ onProcess, isProcessing }) {
     const handleSubmit = (e) => {
         e.preventDefault();
         if (!acknowledged) return;
+        if (mode === 'url' && (!sourceInfo || inspectedUrl !== url.trim()
+            || sourceInfo.processing_eligible === false)) {
+            setSourceError(sourceInfo?.processing_eligible === false
+                ? `This source is shorter than the ${sourceInfo.minimum_duration_seconds}s minimum.`
+                : 'Validate this video link before starting processing.');
+            return;
+        }
         const advanced = {
             targetClips: targetClips || null,
             clipMinSeconds: clipMinSeconds || null,
@@ -145,7 +192,7 @@ export default function MediaInput({ onProcess, isProcessing }) {
             localStorage.setItem('os_layout', layout);
         } catch { /* ignore */ }
         if (mode === 'url' && url) {
-            onProcess({ type: 'url', payload: url, acknowledged: true, outputFormat, ...advanced });
+            onProcess({ type: 'url', payload: url.trim(), acknowledged: true, outputFormat, ...advanced });
         } else if (mode === 'file' && file && !fileTooShort) {
             onProcess({ type: 'file', payload: file, acknowledged: true, outputFormat, ...advanced });
         }
@@ -193,7 +240,12 @@ export default function MediaInput({ onProcess, isProcessing }) {
                             <input
                                 type="url"
                                 value={url}
-                                onChange={(e) => setUrl(e.target.value)}
+                                onChange={(e) => {
+                                    setUrl(e.target.value);
+                                    setSourceInfo(null);
+                                    setInspectedUrl('');
+                                    setSourceError('');
+                                }}
                                 placeholder="https://... paste a video link"
                                 className="input-field pr-11"
                                 required
@@ -224,6 +276,42 @@ export default function MediaInput({ onProcess, isProcessing }) {
                                 )}
                             </div>
                         </div>
+                        <div className="flex flex-wrap items-center gap-3">
+                            <button
+                                type="button"
+                                className="btn-secondary text-sm"
+                                onClick={inspectSource}
+                                disabled={!url.trim() || inspectingSource || isProcessing}
+                            >
+                                {inspectingSource ? <Loader2 size={15} className="animate-spin" /> : <Link2 size={15} />}
+                                {inspectingSource ? 'Checking link…' : 'Validate link'}
+                            </button>
+                            {inspectedUrl === url.trim() && sourceInfo && sourceInfo.processing_eligible !== false && (
+                                <span className="text-xs text-ok" role="status">Video link validated</span>
+                            )}
+                        </div>
+                        {sourceError && (
+                            <p className="text-xs text-danger" role="alert">{sourceError}</p>
+                        )}
+                        {inspectedUrl === url.trim() && sourceInfo && (
+                            <div className="flex gap-4 rounded-card border border-rule bg-paper2 p-3 sm:p-4" aria-label="Source information preview">
+                                {sourceInfo.thumbnail && (
+                                    <img
+                                        src={sourceInfo.thumbnail}
+                                        alt=""
+                                        referrerPolicy="no-referrer"
+                                        className="w-28 sm:w-36 aspect-video shrink-0 rounded-input object-cover bg-paper3"
+                                    />
+                                )}
+                                <div className="min-w-0 self-center">
+                                    <p className="eyebrow mb-1">Source preview</p>
+                                    <p className="text-sm font-medium text-ink break-words">{sourceInfo.title}</p>
+                                    <p className="mt-1 text-xs text-muted">
+                                        {sourceInfo.platform} · {formatDuration(sourceInfo.duration_seconds)}
+                                    </p>
+                                </div>
+                            </div>
+                        )}
                     </div>
                 ) : (
                     <div
@@ -429,7 +517,10 @@ export default function MediaInput({ onProcess, isProcessing }) {
                 <button
                     type="submit"
                     data-tutorial="generate"
-                    disabled={isProcessing || !acknowledged || (mode === 'url' && !url) || (mode === 'file' && (!file || fileTooShort))}
+                    disabled={isProcessing || !acknowledged
+                        || (mode === 'url' && (!url.trim() || inspectedUrl !== url.trim()
+                            || !sourceInfo || sourceInfo.processing_eligible === false))
+                        || (mode === 'file' && (!file || fileTooShort))}
                     className="w-full btn-primary mt-4"
                 >
                     {isProcessing ? (

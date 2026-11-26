@@ -17,14 +17,14 @@ import pytest
 app_module = pytest.importorskip("app")
 
 
-def _post_process(json_body=None, files=None, data=None):
+def _post_process(json_body=None, files=None, data=None, gemini_key="test-key"):
     async def _do():
         transport = httpx.ASGITransport(app=app_module.app)
         async with httpx.AsyncClient(transport=transport,
                                      base_url="http://testserver") as client:
             return await client.post(
                 "/api/process", json=json_body, files=files, data=data,
-                headers={"X-Gemini-Key": "test-key"},
+                headers=({"X-Gemini-Key": gemini_key} if gemini_key else {}),
             )
     return asyncio.run(_do())
 
@@ -72,6 +72,20 @@ def test_long_url_source_passes(dirs, monkeypatch):
     _stub_probe(monkeypatch, duration=600)
     resp = _post_process({"url": "https://www.youtube.com/watch?v=ok", "acknowledged": True})
     assert resp.status_code == 200
+
+
+def test_long_url_source_starts_without_gemini_key(dirs, monkeypatch):
+    _stub_probe(monkeypatch, duration=180)
+    monkeypatch.setattr(app_module, "BILLING_ENABLED", False)
+    monkeypatch.setattr(app_module.llm_backend, "active", lambda: False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    resp = _post_process(
+        {"url": "https://www.youtube.com/watch?v=no-gemini", "acknowledged": True},
+        gemini_key=None,
+    )
+    assert resp.status_code == 200
+    job = app_module.jobs[resp.json()["job_id"]]
+    assert "GEMINI_API_KEY" not in job["env"]
 
 
 def test_gate_disabled_lets_short_sources_through(dirs, monkeypatch):

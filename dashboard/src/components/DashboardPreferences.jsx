@@ -68,7 +68,7 @@ export default function DashboardPreferences({ localLlm }) {
       <div className="grid gap-6 lg:grid-cols-2">
         <section className="space-y-4">
           <h3 className="flex items-center gap-2 text-sm font-medium text-ink"><Video size={15} className="text-brass" /> AI and clip generation</h3>
-          <div className="rounded-input border border-rule bg-paper/50 p-3 text-xs leading-relaxed text-muted">{localLlm ? 'A local OpenAI-compatible AI provider is configured on the server. Gemini can still be used for visual analysis when configured.' : 'Moment selection uses the configured Gemini provider. Add or update its key using the existing AI provider field below.'}</div>
+          <div className="rounded-input border border-rule bg-paper/50 p-3 text-xs leading-relaxed text-muted">{localLlm ? 'A local OpenAI-compatible AI provider is configured on the server. Gemini can still be used for visual analysis when configured.' : 'Gemini can improve highlight selection when configured. Without a Gemini key, SNIPZY uses local transcript, speech, and scene signals; no key is required to generate clips.'}</div>
           <SettingField label="Target number of clips" help="Leave blank to let the AI choose. The server may return fewer clips when the source has fewer usable moments."><input type="number" min="1" max="15" step="1" value={target} onChange={(e) => setTarget(e.target.value)} placeholder="AI decides" className="input-field mt-2" /></SettingField>
           <div className="grid grid-cols-2 gap-3">
             <SettingField label="Minimum duration (seconds)"><input type="number" min="5" max="175" step="1" value={minimum} onChange={(e) => setMinimum(e.target.value)} className="input-field mt-2" /></SettingField>

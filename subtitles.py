@@ -25,10 +25,20 @@ def get_whisper_config():
     }
 
 
+def _whisper_beam_size():
+    default = "2" if os.environ.get("WHISPER_DEVICE", "cpu").lower() == "cuda" else "5"
+    try:
+        return max(1, min(5, int(os.environ.get("WHISPER_BEAM_SIZE", default))))
+    except (TypeError, ValueError):
+        return int(default)
+
+
 # Decode params shared by both transcription paths. condition_on_previous_text
 # is off to avoid repetition/hallucination loops; vad_filter drops silence.
 WHISPER_TRANSCRIBE_PARAMS = {
-    "beam_size": 5,
+    # CUDA beam 2 keeps the 4 GB Pascal card responsive without the latency of
+    # the CPU-oriented beam 5 default. Override with WHISPER_BEAM_SIZE if needed.
+    "beam_size": _whisper_beam_size(),
     "vad_filter": True,
     "condition_on_previous_text": False,
     "word_timestamps": True,

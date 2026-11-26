@@ -76,6 +76,47 @@ class TestPhantomClips:
         assert len(kept) == 2
         assert missing == 0
 
+    def test_failed_render_with_a_stale_file_is_not_delivered(self, tmp_path):
+        job_dir = str(tmp_path)
+        _write(job_dir, "MKG_clip_1.mp4")
+        clip = {**_clip("failed"), "render_status": "failed"}
+
+        kept, missing = app._clips_actually_rendered(
+            "job-failed", job_dir, "MKG", [clip])
+
+        assert kept == []
+        assert missing == 1
+
+    def test_rendered_clip_exposes_its_thumbnail(self, tmp_path):
+        job_dir = str(tmp_path)
+        _write(job_dir, "MKG_clip_1.mp4")
+        _write(job_dir, "MKG_clip_1_preview.jpg")
+        clip = {**_clip("with thumbnail"), "render_status": "completed",
+                "thumbnail_file": "MKG_clip_1_preview.jpg"}
+
+        kept, missing = app._clips_actually_rendered(
+            "job-thumb", job_dir, "MKG", [clip])
+
+        assert missing == 0
+        assert kept[0]["thumbnail_url"] == (
+            "/videos/job-thumb/MKG_clip_1_preview.jpg")
+
+    def test_successful_clip_keeps_its_source_render_index_after_a_failure(self, tmp_path):
+        job_dir = str(tmp_path)
+        _write(job_dir, "MKG_clip_2.mp4")
+        clips = [
+            {**_clip("failed"), "render_index": 0, "render_status": "failed"},
+            {**_clip("success"), "render_index": 1, "render_status": "completed"},
+        ]
+
+        kept, missing = app._clips_actually_rendered(
+            "job-partial", job_dir, "MKG", clips)
+
+        assert missing == 1
+        assert len(kept) == 1
+        assert kept[0]["video_url"] == "/videos/job-partial/MKG_clip_2.mp4"
+        assert kept[0]["render_index"] == 1
+
     def test_the_derived_file_still_wins(self, tmp_path):
         """Captions/hooks are served from the derived file, as before the fix."""
         job_dir = str(tmp_path)

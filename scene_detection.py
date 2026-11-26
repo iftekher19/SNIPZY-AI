@@ -43,6 +43,9 @@ def detect_scenes(video_path):
     """Detect scenes. Returns (scene_list, fps) where scene_list is a list of
     (FrameTimecode, FrameTimecode) pairs — the same contract PySceneDetect's
     SceneManager.get_scene_list() has always given callers."""
+    sampled = _sampled_scene_list(video_path)
+    if sampled is not None:
+        return sampled
     engine = os.environ.get("SCENE_ENGINE", "transnetv2").strip().lower()
     if engine != "pyscenedetect":
         try:
@@ -141,6 +144,7 @@ MAX_PREPARED_FRAMES = 432_000
 _prepared = {"probs": None, "fps": None}
 _clip_starts = {}
 _clip_lock = threading.Lock()
+_sampled_source_cuts = None
 
 
 def _source_key(video_path, duration):
@@ -217,6 +221,45 @@ def register_clip(clip_path, start):
     """``clip_path`` was cut out of the source from ``start`` seconds."""
     with _clip_lock:
         _clip_starts[os.path.abspath(clip_path)] = float(start)
+
+
+def use_sampled_boundaries(cuts):
+    """Use low-rate proxy cuts for render clips from the current source job."""
+    global _sampled_source_cuts
+    values = []
+    for value in cuts or []:
+        try:
+            number = float(value)
+            if np.isfinite(number) and number >= 0:
+                values.append(number)
+        except (TypeError, ValueError):
+            continue
+    _sampled_source_cuts = sorted(set(values))
+
+
+def _sampled_scene_list(video_path):
+    if _sampled_source_cuts is None:
+        return None
+    with _clip_lock:
+        source_start = _clip_starts.get(os.path.abspath(video_path))
+    if source_start is None:
+        return None
+    cap = cv2.VideoCapture(video_path)
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    cap.release()
+    if total <= 0 or fps <= 0:
+        return None
+    duration = total / fps
+    local = [0.0] + [cut - source_start for cut in _sampled_source_cuts
+                     if source_start + 0.15 < cut < source_start + duration - 0.15]
+    bounds = sorted(set(max(0, min(total, int(round(value * fps)))) for value in local))
+    bounds = [value for value in bounds if value < total]
+    if not bounds or bounds[0] != 0:
+        bounds.insert(0, 0)
+    bounds.append(total)
+    return ([(FrameTimecode(start, fps), FrameTimecode(end, fps))
+             for start, end in zip(bounds, bounds[1:]) if end > start], fps)
 
 
 def _prepared_for(video_path, n, fps):

@@ -723,3 +723,19 @@ def test_without_require_gpu_a_cuda_failure_still_retries_on_the_cpu(monkeypatch
     monkeypatch.setattr(tb, "_run_whisper_once", once)
     assert tb.run_whisper_transcription("x.mp4")[0] == []
     assert calls == [False, True]
+
+
+def test_without_require_gpu_a_missing_cudnn_library_retries_on_cpu(monkeypatch):
+    monkeypatch.setattr(tb, "_gpu_only", False)
+    monkeypatch.setattr(tb, "_whisper_force_cpu", False)
+    calls = []
+
+    def once(path, **params):
+        calls.append(tb._whisper_force_cpu)
+        if not tb._whisper_force_cpu:
+            raise OSError("libcudnn_ops.so.9: cannot open shared object file")
+        return [], SimpleNamespace(duration=0, language="en")
+
+    monkeypatch.setattr(tb, "_run_whisper_once", once)
+    assert tb.run_whisper_transcription("x.mp4")[0] == []
+    assert calls == [False, True]

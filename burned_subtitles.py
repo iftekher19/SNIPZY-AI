@@ -19,13 +19,14 @@ the band (the highest line seen, plus a margin) are made here. The band is a
 position, not a routing decision: off by a few percent it trims a sliver more or
 less, it never changes a layout.
 
-Off with ``SUBTITLE_BAND_CHECK=0``. Any failure means "no subtitles": the clip
-renders exactly as it did before this module existed.
+Off by default. Set ``SUBTITLE_BAND_CHECK=1`` to opt in. The pipeline runs this
+check in a daemon thread and uses its answer only if ready before rendering;
+it never holds clip generation open. Any failure means "no subtitles".
 """
 import json
 import os
 
-ENABLED = os.environ.get("SUBTITLE_BAND_CHECK", "1").strip() != "0"
+ENABLED = os.environ.get("SUBTITLE_BAND_CHECK", "0").strip() == "1"
 
 # Subtitles must be in at least this share of the readable frames. Lines come
 # and go with speech, so a real subtitled video still has frames without text:
@@ -106,7 +107,6 @@ def detect(video_path, frames=None):
         return None
     model_name = os.environ.get("GEMINI_MODEL") or 'gemini-3.1-flash-lite'
     try:
-        from google import genai
         from google.genai import types as genai_types
         from pydantic import BaseModel
 
@@ -123,7 +123,7 @@ def detect(video_path, frames=None):
         frames = frames if frames is not None else layout_picker.sample_frames(video_path)
         if not frames:
             return None
-        client = genai.Client(api_key=api_key)
+        client = gemini_worker.new_client(api_key)
         parts = [genai_types.Part.from_bytes(data=b, mime_type="image/jpeg")
                  for b in frames]
         response = client.models.generate_content(
@@ -136,7 +136,7 @@ def detect(video_path, frames=None):
         gemini_worker.raise_if_blocked(response)
         answer = json.loads(response.text) or {}
     except Exception as e:
-        print(f"   ⚠️ Burned-in subtitle check failed ({e}) — captions as usual.")
+        print(f"   ⚠️ Burned-in subtitle check failed ({type(e).__name__}) — captions as usual.")
         return None
 
     per_frame = [f.get("subtitle_top") for f in answer.get("frames", [])

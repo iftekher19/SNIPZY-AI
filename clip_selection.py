@@ -5,6 +5,7 @@ Standard-library only so both main.py and gemini_worker.py can import it and
 the logic stays unit-testable without the heavy video dependencies.
 """
 import math
+import re
 
 # USD per 1M tokens (input, output incl. thinking), from ai.google.dev pricing.
 MODEL_PRICES = {
@@ -155,10 +156,7 @@ def trim_to_best(shorts, max_clips):
         return list(shorts)
 
     def score(item):
-        try:
-            return float(item[1].get("predicted_score") or 0)
-        except (TypeError, ValueError, AttributeError):
-            return 0.0
+        return _candidate_score(item[1]) or 0
 
     indexed = list(enumerate(shorts))
     best = sorted(indexed, key=score, reverse=True)[:max_clips]
@@ -223,6 +221,110 @@ def compact_words(words, precision=2):
         }
         for w in words
     ]
+
+
+HIGHLIGHT_CATEGORIES = {
+    "story", "surprise", "hook", "explanation", "humor", "emotion",
+    "insight", "question_answer", "conclusion", "visual", "moment",
+}
+
+
+def _candidate_score(candidate):
+    raw = candidate.get("quality_score")
+    if raw is None:
+        raw = candidate.get("predicted_score")
+    if raw is None:
+        return None
+    try:
+        score = float(raw)
+    except (TypeError, ValueError):
+        return 0
+    if not math.isfinite(score):
+        return 0
+    return max(0, min(100, round(score)))
+
+
+def _transcript_excerpt(transcript_result, start, end):
+    segments = (transcript_result or {}).get("segments") or []
+    words = []
+    fallback = []
+    for segment in segments:
+        if not isinstance(segment, dict):
+            continue
+        try:
+            seg_start = float(segment.get("start", 0))
+            seg_end = float(segment.get("end", 0))
+        except (TypeError, ValueError):
+            continue
+        if seg_end <= start or seg_start >= end:
+            continue
+        fallback.append(str(segment.get("text") or "").strip())
+        for word in segment.get("words") or []:
+            if not isinstance(word, dict):
+                continue
+            try:
+                word_start = float(word.get("start", 0))
+                word_end = float(word.get("end", 0))
+            except (TypeError, ValueError):
+                continue
+            if word_end > start and word_start < end:
+                value = str(word.get("word") or word.get("text") or "").strip()
+                if value:
+                    words.append(value)
+    text = " ".join(words) if words else " ".join(part for part in fallback if part)
+    text = re.sub(r"\s+", " ", text).strip()
+    return re.sub(r"\s+([,.;:!?])", r"\1", text)
+
+
+def enrich_highlight_candidates(shorts, transcript_result=None, video_duration=None,
+                                visual=False):
+    """Add normalized, explainable review fields without removing legacy keys.
+
+    ``quality_score`` is the model's editorial quality estimate, explained by
+    ``highlight_reason``. ``predicted_score`` is retained as an equal alias for
+    older clients; neither field predicts actual virality.
+    """
+    output = []
+    for source in shorts or []:
+        if not isinstance(source, dict):
+            continue
+        clip = dict(source)
+        try:
+            start = max(0.0, float(clip.get("start_time", clip.get("start", 0))))
+            end = float(clip.get("end_time", clip.get("end", start)))
+        except (TypeError, ValueError):
+            continue
+        if video_duration is not None:
+            try:
+                end = min(end, max(0.0, float(video_duration)))
+            except (TypeError, ValueError):
+                pass
+        if not math.isfinite(start) or not math.isfinite(end) or end <= start:
+            continue
+
+        score = _candidate_score(clip)
+        category = str(clip.get("category") or "").strip().lower().replace(" ", "_")
+        if category not in HIGHLIGHT_CATEGORIES:
+            category = "visual" if visual else "moment"
+        reason = str(clip.get("highlight_reason") or clip.get("why") or "").strip()
+
+        clip.update({
+            "start": round(start, 3),
+            "end": round(end, 3),
+            "start_time": round(start, 3),
+            "end_time": round(end, 3),
+            "duration": round(end - start, 3),
+            "transcript": _transcript_excerpt(transcript_result, start, end),
+            "hook": str(clip.get("hook") or clip.get("viral_hook_text") or "").strip(),
+            "highlight_reason": reason,
+            "why": str(clip.get("why") or reason),
+            "category": category,
+            "quality_score": score,
+            # Backward-compatible alias used by existing dashboard and hooks.
+            "predicted_score": score,
+        })
+        output.append(clip)
+    return output
 
 
 def build_transcript_windows(transcript_result, video_duration,
@@ -297,10 +399,7 @@ def dedupe_overlapping(shorts, ratio=0.25):
     transcript order, like ``trim_to_best``.
     """
     def _score(c):
-        try:
-            return float(c.get("predicted_score") or 0)
-        except (TypeError, ValueError, AttributeError):
-            return 0.0
+        return _candidate_score(c) or 0
 
     def _span(c):
         try:

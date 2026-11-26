@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Download, Share2, AlertCircle, Loader2, Copy, Check, Wand2, Type, Calendar, Languages, FileText, Link2, Scissors, Crosshair, TrendingUp, Sparkles } from 'lucide-react';
+import { Download, Share2, AlertCircle, Loader2, Copy, Check, Wand2, Type, Calendar, Languages, FileText, Link2, Scissors, Crosshair, Sparkles } from 'lucide-react';
 import { getApiUrl } from '../config';
 import { apiFetch, QuotaError, openQuotaWall } from '../lib/api';
 import { platformOptions as buildPlatformOptions, defaultPlatformFlags, flagsFromList } from '../lib/socialPlatforms';
@@ -61,6 +61,13 @@ function formatDuration(clip) {
 }
 
 export default function ResultCard({ clip, index, jobId, durable, uploadPostKey, uploadUserId, geminiApiKey, elevenLabsKey, isManaged, onPlay, onPause, onBulkSubtitle, clipCount = 1, bulkProgress, initialState = null, onStateChange, connectedPlatforms = null, onConnectSocials, onEditClip = null, onReframeClip = null, onModeChanged = null, onUpgrade = null }) {
+    const qualityScore = Number.isFinite(clip.quality_score)
+        ? clip.quality_score
+        : (Number.isFinite(clip.predicted_score) ? clip.predicted_score : undefined);
+    const selectionLabel = clip.selection_label || (
+        clip.selection_method === 'local' ? 'Locally detected'
+            : clip.selection_method === 'ai' ? 'AI-selected' : null
+    );
     const [showModal, setShowModal] = useState(false);
     // The "why" line is clamped to two lines so cards in a row stay level;
     // when it overflows, a hover (desktop) or tap (touch) shows the whole
@@ -363,8 +370,8 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
     // Initialize/Reset form when modal opens
     useEffect(() => {
         if (showModal) {
-            setPostTitle(clip.video_title_for_youtube_short || "Viral Short");
-            setPostDescription(clip.video_description_for_instagram || clip.video_description_for_tiktok || "");
+            setPostTitle(clip.title || clip.video_title_for_youtube_short || "Viral Short");
+            setPostDescription(clip.description || clip.video_description_for_instagram || clip.video_description_for_tiktok || "");
             setIsScheduling(false);
             setScheduleDate("");
             setPostResult(null);
@@ -394,7 +401,7 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
             // Managed (paid) users get the Gemini key resolved server-side;
             // only BYOK/self-host needs a local key.
             if (!apiKey && !isManaged) {
-                throw new Error("Gemini API Key is missing. Please set it in Settings.");
+                throw new Error("AI-generated effects need Gemini. Preview, manual editing, and downloads still work without it.");
             }
             const geminiHeaders = apiKey ? { 'X-Gemini-Key': apiKey } : {};
 
@@ -758,9 +765,14 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
     };
 
     // Managed (cloud plan/trial) users post with the server-side key — no BYOK needed
-    const canPost = isManaged || (uploadPostKey && uploadUserId);
+    const isApproved = String(clip.approval_status || 'PENDING').toUpperCase() === 'APPROVED';
+    const canPost = isApproved && (isManaged || (uploadPostKey && uploadUserId));
 
     const handlePost = async () => {
+        if (!isApproved) {
+            setPostResult({ success: false, msg: 'Approve this clip before selecting it for publishing.' });
+            return;
+        }
         if (!canPost) {
             setPostResult({ success: false, msg: "Missing API Key or User ID." });
             return;
@@ -875,6 +887,7 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                 <video
                     ref={videoRef}
                     src={playbackUrl}
+                    poster={clip.thumbnail_url ? getApiUrl(clip.thumbnail_url) : undefined}
                     controls
                     className="w-full h-full object-contain"
                     playsInline
@@ -919,22 +932,27 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                     <span className="bg-black/70 text-ink font-mono text-micro uppercase px-2 py-1 rounded-full">
                         Clip {index + 1}
                     </span>
+                    {clip.is_provisional && (
+                        <span className="bg-brass/90 text-black font-mono text-micro uppercase px-2 py-1 rounded-full">
+                            Provisional
+                        </span>
+                    )}
                     {/* A bare number on a thumbnail reads as a duration, a
                         position, anything — it has to name itself and carry
                         its scale, or it is decoration. */}
-                    {Number.isFinite(clip.predicted_score) && (
+                    {Number.isFinite(qualityScore) && (
                         <span
                             className="bg-black/70 font-mono text-micro uppercase px-2 py-1 rounded-full flex items-center gap-1"
-                            title="openshorts' prediction of how well this clip will perform, from 0 to 100"
+                            title="Editorial quality estimate based on context, clarity, and payoff; it does not predict reach."
                         >
-                            <TrendingUp size={11} className="shrink-0 text-muted" />
-                            <span className="text-muted">viral</span>
+                            <Sparkles size={11} className="shrink-0 text-muted" />
+                            <span className="text-muted">quality</span>
                             <b className={
-                                clip.predicted_score >= 80 ? 'text-ok'
-                                    : clip.predicted_score >= 65 ? 'text-brass'
+                                qualityScore >= 80 ? 'text-ok'
+                                    : qualityScore >= 65 ? 'text-brass'
                                         : 'text-ink2'
                             }>
-                                {clip.predicted_score}
+                                {qualityScore}
                             </b>
                             <span className="text-muted">/100</span>
                         </span>
@@ -954,8 +972,8 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
             {/* Right: Content & Details */}
             <div className="flex-1 p-4 md:p-5 flex flex-col overflow-hidden min-w-0">
                 <div className="mb-4">
-                    <h3 className="text-base font-medium text-ink leading-tight line-clamp-2 mb-2 break-words" title={clip.video_title_for_youtube_short}>
-                        {clip.video_title_for_youtube_short || "Viral Clip Generated"}
+                    <h3 className="text-base font-medium text-ink leading-tight line-clamp-2 mb-2 break-words" title={clip.title || clip.video_title_for_youtube_short}>
+                        {clip.title || clip.video_title_for_youtube_short || "Viral Clip Generated"}
                     </h3>
                     {/* The score alone says how much, not why. One line from
                         the selection pass on what this moment has going for it. */}
@@ -984,6 +1002,13 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                         </div>
                     )}
                     <div className="flex flex-wrap gap-1.5">
+                        {selectionLabel && (
+                            <span className={`readout px-2 py-0.5 rounded-full shrink-0 ${
+                                clip.selection_method === 'local' ? 'text-muted' : 'text-brass'
+                            }`}>
+                                {selectionLabel}
+                            </span>
+                        )}
                         {durationReadout && <span className="readout bg-paper3 px-2 py-0.5 rounded-full shrink-0">{durationReadout}</span>}
                         {resolution && <span className="readout bg-paper3 px-2 py-0.5 rounded-full shrink-0">{resolution}</span>}
                         {isPro && <span className="readout bg-paper3 px-2 py-0.5 rounded-full shrink-0 text-brass">pro mode</span>}
@@ -998,7 +1023,7 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                     <div className="bg-paper rounded-input px-3 py-2 border border-rule flex items-center gap-2 min-w-0 overflow-hidden">
                         <span className="eyebrow shrink-0">YOUTUBE</span>
                         <p className="text-xs text-ink2 truncate flex-1 min-w-0">
-                            {clip.video_title_for_youtube_short || "Viral Short Video"}
+                            {clip.title || clip.video_title_for_youtube_short || "Viral Short Video"}
                         </p>
                         <button
                             onClick={() => handleCopy('youtube', clip.video_title_for_youtube_short || "Viral Short Video")}

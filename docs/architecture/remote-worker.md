@@ -68,7 +68,8 @@ The worker host is treated as less trusted than the API host: it parses
 user-supplied video. A worker that is no longer ours must not be a way into
 the API host.
 
-- It holds its own `GEMINI_API_KEY` and the worker token. No database,
+- It may hold its own `GEMINI_API_KEY` and the worker token. Gemini is optional;
+  local selection handles jobs without a model key. No database,
   storage, mail, billing, proxy or cookie credential ever reaches it. Job
   settings cross by name from a closed list (`remote_worker.allowed_option`:
   `WATERMARK`, the source caps, `AUTO_*`, `CLIP_*`), checked on both sides, and
@@ -145,7 +146,7 @@ for a dead worker. Before that, a ~1 GB source from a busy host outlived
 tripped the breaker, leaving the worker idle exactly when the API host was
 short of CPU.
 
-Worker: `WORKER_API_URL` (https), `WORKER_TOKEN`, `WORKER_SLOTS`,
+Worker: `WORKER_API_URL` (https), `WORKER_TOKEN`, `WORKER_SLOTS`, optional
 `GEMINI_API_KEY`, plus the pipeline defaults the API host sets for itself
 (`AUTO_LAYOUT`, `TRANSCRIBE_BACKEND`, `FFMPEG_THREADS`, `CLIP_WORKERS`...): only
 per-job options travel with a job.

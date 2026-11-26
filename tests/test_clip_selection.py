@@ -11,6 +11,7 @@ from clip_selection import (
     shortlist_target,
     snap_clip_to_words,
     compact_words,
+    enrich_highlight_candidates,
     lookup_model_prices,
     trim_to_best,
     vision_segments,
@@ -89,6 +90,47 @@ class TestSnapClipToWords:
         words = self._words()
         start, end = snap_clip_to_words(0.0, 59.9, words, 80.0)
         assert end - start <= 60.0
+
+
+class TestEnrichHighlightCandidates:
+    def test_adds_compatible_metadata_and_word_excerpt(self):
+        transcript = {"segments": [{
+            "start": 1, "end": 4, "text": "fallback text",
+            "words": [
+                {"word": " Hello", "start": 1.1, "end": 1.5},
+                {"word": " world!", "start": 1.6, "end": 2.0},
+                {"word": " Outside", "start": 4.1, "end": 4.5},
+            ],
+        }]}
+        source = {"start": 1, "end": 3, "predicted_score": 120,
+                  "why": "A clear payoff", "category": "question answer"}
+        result = enrich_highlight_candidates([source], transcript, video_duration=10)[0]
+
+        assert result["start_time"] == 1
+        assert result["end_time"] == 3
+        assert result["duration"] == 2
+        assert result["transcript"] == "Hello world!"
+        assert result["category"] == "question_answer"
+        assert result["highlight_reason"] == "A clear payoff"
+        assert result["quality_score"] == result["predicted_score"] == 100
+        assert source == {"start": 1, "end": 3, "predicted_score": 120,
+                          "why": "A clear payoff", "category": "question answer"}
+
+    def test_uses_visual_default_and_rejects_invalid_ranges(self):
+        results = enrich_highlight_candidates([
+            {"start": 5, "end": 12, "quality_score": -2},
+            {"start": 8, "end": 7},
+        ], video_duration=10, visual=True)
+        assert len(results) == 1
+        assert results[0]["end"] == 10
+        assert results[0]["category"] == "visual"
+        assert results[0]["quality_score"] == 0
+        assert results[0]["transcript"] == ""
+
+    def test_missing_score_stays_unrated(self):
+        result = enrich_highlight_candidates([{"start": 0, "end": 5}])[0]
+        assert result["quality_score"] is None
+        assert result["predicted_score"] is None
 
 
 class TestPricing:

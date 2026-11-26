@@ -1,7 +1,27 @@
 services:
   backend:
-    build: .
+    image: openshorts-backend:gpu-staged
+    build:
+      context: .
+      args:
+        # Keep Dockerfile's broad GPU=0 path (CPU-only PyTorch and no
+        # osrender CUDA build); opt in only to Faster-Whisper's CUDA 12 libs.
+        GPU: "0"
+        WHISPER_GPU: "1"
     container_name: openshorts-backend
+    gpus: all
+    environment:
+      # Prefer NVENC when the container can use it; ffmpeg_utils probes the
+      # card and keeps the existing x264 quality settings as a fallback.
+      FFMPEG_ENCODER: auto
+      WHISPER_DEVICE: cuda
+      WHISPER_COMPUTE: float32
+      WHISPER_MODEL: small
+      WHISPER_BEAM_SIZE: "2"
+      ASR_GPU_CONCURRENCY: "1"
+      # Upload guard for large source files; the same value is exposed by the
+      # upload config API so the browser can reject before transferring bytes.
+      MAX_FILE_SIZE_MB: ${MAX_FILE_SIZE_MB:-2048}
     ports:
       - "8000:8000"
     volumes:

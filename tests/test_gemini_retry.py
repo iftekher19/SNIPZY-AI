@@ -82,6 +82,19 @@ def test_non_transient_errors_are_not_retried():
     assert _Boom.calls == 1
 
 
+def test_gemini_503_fails_fast_for_local_fallback():
+    class _Unavailable:
+        calls = 0
+
+        def generate_content(self, **kwargs):
+            _Unavailable.calls += 1
+            raise RuntimeError("503 UNAVAILABLE")
+
+    with pytest.raises(RuntimeError, match="503"):
+        main._run_gemini_stage(_client(_Unavailable()), "m", "prompt", object)
+    assert _Unavailable.calls == 1
+
+
 def test_succeeds_without_retrying_when_the_first_call_is_fine():
     models = _FakeModels(blips=0)
     main._run_gemini_stage(_client(models), "m", "prompt", object)

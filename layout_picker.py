@@ -208,7 +208,6 @@ def pick(video_path, video_duration):
     try:
         # Inside the try on purpose: the contract above is that this never
         # raises, and an unimportable SDK is just one more reason to fall back.
-        from google import genai
         from google.genai import types as genai_types
         import gemini_worker
 
@@ -217,7 +216,7 @@ def pick(video_path, video_duration):
             print("   ⚠️ No readable frames — keeping the default layout.")
             return "none"
 
-        client = genai.Client(api_key=api_key)
+        client = gemini_worker.new_client(api_key)
         parts = [genai_types.Part.from_bytes(data=b, mime_type="image/jpeg")
                  for b in frames]
         response = client.models.generate_content(
@@ -230,7 +229,7 @@ def pick(video_path, video_duration):
         gemini_worker.raise_if_blocked(response)
         answer = json.loads(response.text) or {}
     except Exception as e:
-        print(f"   ⚠️ Layout choice failed ({e}) — keeping the default layout.")
+        print(f"   ⚠️ Layout choice failed ({type(e).__name__}) — keeping the default layout.")
         return "none"
 
     decision = str(answer.get("layout", "none")).strip().lower()
@@ -247,7 +246,11 @@ def pick(video_path, video_duration):
 def pick_and_apply(video_path, video_duration):
     """Decide, switch on (unless shadowing), report what changed."""
     decision = pick(video_path, video_duration)
+    return apply_decision(decision, video_duration)
 
+
+def apply_decision(decision, video_duration):
+    """Apply an already-computed layout decision after an async pick finishes."""
     if SHADOW:
         # One greppable line per job. Deliberately not routed through the
         # analytics module: that one is opt-in and host-scoped, and a shadow

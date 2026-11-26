@@ -203,6 +203,10 @@ async def archive_job(user_id, job_id, clips, output_dir, attestation=None):
                  if meta_files else None)
     uploaded = []  # (clip_index, filename, key, title, size_bytes)
     for i, clip in enumerate(clips):
+        try:
+            render_index = max(0, int(clip.get("render_index", i)))
+        except (TypeError, ValueError):
+            render_index = i
         video_url = clip.get("video_url") or ""
         filename = video_url.split("/")[-1]
         if not filename:
@@ -218,6 +222,19 @@ async def archive_job(user_id, job_id, clips, output_dir, attestation=None):
             continue
         uploaded.append((i, filename, key, _clip_title(clip), os.path.getsize(local_path)))
 
+        thumbnail_name = clip.get("thumbnail_file")
+        if (isinstance(thumbnail_name, str)
+                and os.path.basename(thumbnail_name) == thumbnail_name
+                and thumbnail_name.lower().endswith((".jpg", ".jpeg"))):
+            thumbnail_path = os.path.join(output_dir, thumbnail_name)
+            if os.path.isfile(thumbnail_path):
+                thumbnail_key = storage.job_key(user_id, job_id, thumbnail_name)
+                try:
+                    await asyncio.to_thread(
+                        storage.upload_file, thumbnail_path, thumbnail_key, "image/jpeg")
+                except Exception as e:
+                    print(f"⚠️  R2 thumbnail upload failed for {thumbnail_key}: {e}")
+
         # Also archive the clean canonical when the served file is a derived
         # one (captioned/recut): it is the editable master — the clip editor's
         # fast path and /api/subtitle re-styles cut from it, so a project
@@ -226,7 +243,7 @@ async def archive_job(user_id, job_id, clips, output_dir, attestation=None):
         # archived source, cloud/source_archive.py), so no change is needed on
         # that side; the free-retention purge deletes by prefix.
         if base_name:
-            clean = f"{base_name}_clip_{i + 1}.mp4"
+            clean = f"{base_name}_clip_{render_index + 1}.mp4"
             clean_path = os.path.join(output_dir, clean)
             if clean != filename and os.path.exists(clean_path):
                 clean_key = storage.job_key(user_id, job_id, clean)
@@ -238,7 +255,7 @@ async def archive_job(user_id, job_id, clips, output_dir, attestation=None):
         # Free plan: the served file is the wm_ copy of the final one, and the
         # clean final rides along so an upgrade can re-point at it without a
         # render (unmark_user_library). The canonical is handled just above.
-        for twin_name in _twins_to_archive(filename, base_name, i):
+        for twin_name in _twins_to_archive(filename, base_name, render_index):
             twin_path = os.path.join(output_dir, twin_name)
             if os.path.exists(twin_path):
                 twin_key = storage.job_key(user_id, job_id, twin_name)
@@ -272,8 +289,13 @@ async def archive_job(user_id, job_id, clips, output_dir, attestation=None):
                     select(Project).where(Project.job_id == job_id)
                 )).scalar_one_or_none()
                 state = {"v": 1, "clips": [
-                    {"index": i, "original_file": filename, "server_file": filename,
-                     "active_layers": None}
+                    {"index": i,
+                     "render_index": clips[i].get("render_index", i),
+                     "original_file": filename, "server_file": filename,
+                     "active_layers": None,
+                     "title": clips[i].get("title") or _clip_title(clips[i]),
+                     "description": clips[i].get("description") or "",
+                     "approval_status": clips[i].get("approval_status", "PENDING")}
                     for i, filename, _key, _title, _size in uploaded
                 ]}
                 if attestation:
@@ -303,7 +325,8 @@ async def archive_job(user_id, job_id, clips, output_dir, attestation=None):
     print(f"☁️  Archived {len(uploaded)} clip(s) to R2 for user {user_id}.")
 
 
-async def archive_clip_edit(user_id, job_id, clip_index, output_dir, new_filename):
+async def archive_clip_edit(user_id, job_id, clip_index, output_dir, new_filename,
+                            render_index=None):
     """Re-archive one clip after a server-side edit (subtitles/hook/effects/dub).
 
     Uploads the new current file plus the refreshed metadata JSON, repoints the
@@ -312,6 +335,10 @@ async def archive_clip_edit(user_id, job_id, clip_index, output_dir, new_filenam
     """
     if not settings.r2_configured or not user_id:
         return
+    try:
+        render_index = max(0, int(clip_index if render_index is None else render_index))
+    except (TypeError, ValueError):
+        render_index = clip_index
     local_path = os.path.join(output_dir, new_filename)
     if not os.path.exists(local_path):
         return
@@ -326,7 +353,7 @@ async def archive_clip_edit(user_id, job_id, clip_index, output_dir, new_filenam
     # Same chain rule as archive_job: a captioned hook needs its hooked_
     # intermediate archived too, or the restored project cannot re-style; and
     # a wm_ copy needs its clean twin, or an upgrade cannot drop the mark.
-    for twin_name in _twins_to_archive(new_filename, base_name, clip_index):
+    for twin_name in _twins_to_archive(new_filename, base_name, render_index):
         twin_path = os.path.join(output_dir, twin_name)
         if os.path.exists(twin_path):
             try:
@@ -356,14 +383,17 @@ async def archive_clip_edit(user_id, job_id, clip_index, output_dir, new_filenam
                 clips_state = [dict(c) for c in state.get("clips", [])]
                 entry = next((c for c in clips_state if c.get("index") == clip_index), None)
                 if entry is None:
-                    entry = {"index": clip_index, "original_file": new_filename,
+                    entry = {"index": clip_index, "render_index": render_index,
+                             "original_file": new_filename,
                              "active_layers": None}
                     clips_state.append(entry)
+                else:
+                    entry["render_index"] = render_index
                 prev = entry.get("server_file")
                 superseded = [
                     storage.job_key(user_id, job_id, name) for name in
                     _superseded_names(prev, entry.get("original_file"), new_filename,
-                                      base_name, clip_index)]
+                                      base_name, render_index)]
                 entry["server_file"] = new_filename
                 state["clips"] = clips_state
                 proj.state = state
@@ -387,6 +417,97 @@ async def archive_clip_edit(user_id, job_id, clip_index, output_dir, new_filenam
             await asyncio.to_thread(storage.delete_key, superseded_key)
         except Exception as e:
             print(f"⚠️  Could not delete superseded R2 object {superseded_key}: {e}")
+
+
+async def update_clip_review(user_id, job_id, render_index, title, description,
+                             approval_status, metadata_path):
+    return await update_clip_reviews(user_id, job_id, [{
+        "render_index": render_index, "title": title,
+        "description": description, "approval_status": approval_status,
+    }], metadata_path)
+
+
+async def update_clip_reviews(user_id, job_id, reviews, metadata_path):
+    """Persist review metadata in the existing Project.state JSON.
+
+    The full clip and transcript remain in the archived metadata object. The
+    project row stores only review fields so they survive if that object was
+    archived before the decision. No schema change is needed.
+    """
+    if not user_id:
+        return False
+    metadata_key = None
+    async with database.session() as s:
+        async with s.begin():
+            proj = (await s.execute(
+                select(Project).where(Project.job_id == job_id,
+                                      Project.user_id == user_id)
+            )).scalar_one_or_none()
+            if proj is None:
+                return False  # A live job may be reviewed before it is archived.
+            state = dict(proj.state or {"v": 1, "clips": []})
+            clips_state = [dict(c) for c in state.get("clips", [])]
+            for review in reviews:
+                render_index = review["render_index"]
+                entry = next((c for c in clips_state
+                              if c.get("render_index", c.get("index")) == render_index), None)
+                if entry is None:
+                    entry = {"index": len(clips_state), "render_index": render_index,
+                             "original_file": None, "server_file": None,
+                             "active_layers": None}
+                    clips_state.append(entry)
+                entry.update({"title": review["title"],
+                              "description": review["description"],
+                              "approval_status": review["approval_status"]})
+                entry_index = entry.get("index")
+                if entry_index is not None:
+                    video = (await s.execute(
+                        select(UserVideo).where(
+                            UserVideo.user_id == user_id,
+                            UserVideo.job_id == job_id,
+                            UserVideo.clip_index == entry_index)
+                    )).scalars().first()
+                    if video is not None:
+                        video.title = review["title"]
+            state["clips"] = clips_state
+            proj.state = state
+            metadata_key = proj.metadata_r2_key
+
+    # Keep the archived clip JSON in sync when storage is configured. The
+    # database state remains authoritative if the object-store update fails.
+    if metadata_key and settings.r2_configured and os.path.isfile(metadata_path):
+        try:
+            await asyncio.to_thread(
+                storage.upload_file, metadata_path, metadata_key, "application/json")
+        except Exception as e:
+            print(f"⚠️  R2 review metadata upload failed for {job_id}: {e}")
+    return True
+
+
+async def clip_review_state(user_id, job_id):
+    """Read review fields for a job the caller already proved they own."""
+    if not user_id:
+        return {}
+    async with database.session() as s:
+        proj = (await s.execute(
+            select(Project).where(Project.job_id == job_id,
+                                  Project.user_id == user_id)
+        )).scalar_one_or_none()
+    if proj is None:
+        return {}
+    out = {}
+    for clip in (proj.state or {}).get("clips", []):
+        if not isinstance(clip, dict):
+            continue
+        try:
+            render_index = int(clip.get("render_index", clip.get("index")))
+        except (TypeError, ValueError):
+            continue
+        review = {k: clip[k] for k in
+                  ("title", "description", "approval_status") if k in clip}
+        if review:
+            out[render_index] = review
+    return out
 
 
 @router.get("/api/projects")

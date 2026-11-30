@@ -6,6 +6,7 @@ import { platformOptions as buildPlatformOptions, defaultPlatformFlags, flagsFro
 import { track } from '../lib/analytics';
 import SubtitleModal from './SubtitleModal';
 import HookModal from './HookModal';
+import ClipMetadataPanel from './ClipMetadataPanel';
 import TranslateModal from './TranslateModal';
 import Modal from './ui/Modal';
 import SegmentedControl from './ui/SegmentedControl';
@@ -69,6 +70,22 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
             : clip.selection_method === 'ai' ? 'AI-selected' : null
     );
     const [showModal, setShowModal] = useState(false);
+    const [clipMetadata, setClipMetadata] = useState(null);
+    const metadataGenerated = ['generated', 'edited'].includes(clipMetadata?.metadata_status);
+    const metadataYoutube = metadataGenerated ? clipMetadata?.platforms?.youtube : null;
+    const displayTitle = metadataYoutube?.title
+        || clip.title || clip.video_title_for_youtube_short || "Viral Clip Generated";
+    const metadataYoutubeDescription = metadataYoutube?.description || '';
+    // The job's own clip payload carries no TikTok/Instagram copy on a job whose
+    // copy came from the metadata pass (it is empty there), so the generated
+    // captions have to win over those fields — not sit behind them.
+    const metadataTiktok = metadataGenerated ? clipMetadata?.platforms?.tiktok : null;
+    const metadataInstagram = metadataGenerated ? clipMetadata?.platforms?.instagram : null;
+    const socialCaption = metadataTiktok?.caption || metadataInstagram?.caption
+        || clip.video_description_for_tiktok || clip.video_description_for_instagram || '';
+    useEffect(() => {
+        setClipMetadata(null);
+    }, [jobId, index]);
     // The "why" line is clamped to two lines so cards in a row stay level;
     // when it overflows, a hover (desktop) or tap (touch) shows the whole
     // sentence in a popover that floats over the card instead of growing it.
@@ -370,7 +387,7 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
     // Initialize/Reset form when modal opens
     useEffect(() => {
         if (showModal) {
-            setPostTitle(clip.title || clip.video_title_for_youtube_short || "Viral Short");
+            setPostTitle(displayTitle || "Viral Short");
             setPostDescription(clip.description || clip.video_description_for_instagram || clip.video_description_for_tiktok || "");
             setIsScheduling(false);
             setScheduleDate("");
@@ -972,8 +989,8 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
             {/* Right: Content & Details */}
             <div className="flex-1 p-4 md:p-5 flex flex-col overflow-hidden min-w-0">
                 <div className="mb-4">
-                    <h3 className="text-base font-medium text-ink leading-tight line-clamp-2 mb-2 break-words" title={clip.title || clip.video_title_for_youtube_short}>
-                        {clip.title || clip.video_title_for_youtube_short || "Viral Clip Generated"}
+                    <h3 className="text-base font-medium text-ink leading-tight line-clamp-2 mb-2 break-words" title={displayTitle}>
+                        {displayTitle}
                     </h3>
                     {/* The score alone says how much, not why. One line from
                         the selection pass on what this moment has going for it. */}
@@ -1023,10 +1040,10 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                     <div className="bg-paper rounded-input px-3 py-2 border border-rule flex items-center gap-2 min-w-0 overflow-hidden">
                         <span className="eyebrow shrink-0">YOUTUBE</span>
                         <p className="text-xs text-ink2 truncate flex-1 min-w-0">
-                            {clip.title || clip.video_title_for_youtube_short || "Viral Short Video"}
+                            {displayTitle}
                         </p>
                         <button
-                            onClick={() => handleCopy('youtube', clip.video_title_for_youtube_short || "Viral Short Video")}
+                            onClick={() => handleCopy('youtube', displayTitle)}
                             aria-label="copy youtube title"
                             className="p-1 rounded-full text-muted hover:text-brass transition-colors shrink-0"
                         >
@@ -1037,10 +1054,10 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                     <div className="bg-paper rounded-input px-3 py-2 border border-rule flex items-center gap-2 min-w-0 overflow-hidden">
                         <span className="eyebrow shrink-0">TIKTOK · IG</span>
                         <p className="text-xs text-ink2 truncate flex-1 min-w-0">
-                            {clip.video_description_for_tiktok || clip.video_description_for_instagram}
+                            {socialCaption}
                         </p>
                         <button
-                            onClick={() => handleCopy('caption', clip.video_description_for_tiktok || clip.video_description_for_instagram)}
+                            onClick={() => handleCopy('caption', socialCaption)}
                             aria-label="copy caption"
                             className="p-1 rounded-full text-muted hover:text-brass transition-colors shrink-0"
                         >
@@ -1055,6 +1072,11 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                         <FileText size={14} /> view descriptions
                     </button>
                 </div>
+
+                {/* Per-clip SEO/AEO/GEO copy: preview and edit only. Nothing
+                    here posts; the user copies what they want. */}
+                <ClipMetadataPanel jobId={jobId} clip={clip} index={index}
+                    onRecordChange={setClipMetadata} />
 
                 {/* Error Message */}
                 {editError && (
@@ -1203,7 +1225,7 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                         <div className="flex items-center justify-between gap-2 mb-1.5">
                             <label className="eyebrow">YOUTUBE TITLE</label>
                             <button
-                                onClick={() => handleCopy('youtube', clip.video_title_for_youtube_short || "Viral Short Video")}
+                                onClick={() => handleCopy('youtube', displayTitle)}
                                 aria-label="copy youtube title"
                                 className="p-1 rounded-full text-muted hover:text-brass transition-colors shrink-0"
                             >
@@ -1211,15 +1233,24 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                             </button>
                         </div>
                         <p className="text-sm text-ink2 select-all break-words bg-paper rounded-input p-3 border border-rule">
-                            {clip.video_title_for_youtube_short || "Viral Short Video"}
+                            {displayTitle}
                         </p>
                     </div>
 
+                    {metadataYoutubeDescription && (
+                        <div>
+                            <label className="eyebrow">YOUTUBE DESCRIPTION</label>
+                            <p className="mt-1 text-sm text-ink2 select-all break-words bg-paper rounded-input p-3 border border-rule whitespace-pre-wrap">
+                                {metadataYoutubeDescription}
+                            </p>
+                        </div>
+                    )}
+
                     <div>
                         <div className="flex items-center justify-between gap-2 mb-1.5">
-                            <label className="eyebrow">TIKTOK · IG CAPTION</label>
+                            <label className="eyebrow">TIKTOK CAPTION</label>
                             <button
-                                onClick={() => handleCopy('caption', clip.video_description_for_tiktok || clip.video_description_for_instagram)}
+                                onClick={() => handleCopy('caption', metadataTiktok?.caption || clip.video_description_for_tiktok || clip.video_description_for_instagram)}
                                 aria-label="copy caption"
                                 className="p-1 rounded-full text-muted hover:text-brass transition-colors shrink-0"
                             >
@@ -1227,9 +1258,33 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                             </button>
                         </div>
                         <p className="text-sm text-ink2 select-all break-words bg-paper rounded-input p-3 border border-rule whitespace-pre-wrap">
-                            {clip.video_description_for_tiktok || clip.video_description_for_instagram}
+                            {metadataTiktok?.caption || clip.video_description_for_tiktok || clip.video_description_for_instagram}
                         </p>
+                        {metadataTiktok?.hashtags?.length > 0 && (
+                            <p className="mt-1 text-xs text-brass break-words">{metadataTiktok.hashtags.join(' ')}</p>
+                        )}
                     </div>
+
+                    {metadataInstagram?.caption && (
+                        <div>
+                            <div className="flex items-center justify-between gap-2 mb-1.5">
+                                <label className="eyebrow">INSTAGRAM CAPTION</label>
+                                <button
+                                    onClick={() => handleCopy('instagram', metadataInstagram.caption)}
+                                    aria-label="copy instagram caption"
+                                    className="p-1 rounded-full text-muted hover:text-brass transition-colors shrink-0"
+                                >
+                                    {copied === 'instagram' ? <Check size={14} className="text-ok" /> : <Copy size={14} />}
+                                </button>
+                            </div>
+                            <p className="text-sm text-ink2 select-all break-words bg-paper rounded-input p-3 border border-rule whitespace-pre-wrap">
+                                {metadataInstagram.caption}
+                            </p>
+                            {metadataInstagram.hashtags?.length > 0 && (
+                                <p className="mt-1 text-xs text-brass break-words">{metadataInstagram.hashtags.join(' ')}</p>
+                            )}
+                        </div>
+                    )}
                 </div>
             </Modal>
 

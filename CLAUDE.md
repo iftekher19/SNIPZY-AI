@@ -30,6 +30,8 @@ Ingest (yt-dlp or upload) → transcription (word timestamps) → scene detectio
 - `main.py`: core processing (transcription, scene detection, clip extraction, reframing). Runs as a child process per job.
 - `app.py`: FastAPI server, job queue, REST endpoints, deploy handover/drain.
 - `clip_selection.py`, `layout_picker.py`, `reframe_v2.py`, `split_layout.py`, `screencast_layout.py`, `camera_inset.py`: moment picking and layouts.
+- `streamer_layout.py`, `streamer_compose.py`: optional streamer facecam + gameplay detection and 9:16 composition (off unless a job sets `STREAMER_LAYOUT_MODE=1`; see `docs/architecture/streamer-layout.md`).
+- `clip_metadata.py`: per-clip SEO/AEO/GEO copy (YouTube title/description, TikTok and Instagram captions, hashtags, keywords, entities) written to `output/<job>/clip_copy.json` after rendering; preview and edits only, never publishes (see `docs/architecture/clip-metadata.md`).
 - `editor.py` (Gemini FFmpeg effects), `pro_mode.py` (talking-head re-edit), `hooks.py` (hook overlays), `subtitles.py` (SRT/ASS, burning), `translate.py` (ElevenLabs dubbing), `thumbnail.py`.
 - `mcp_server.py`, `mcp_stdio.py`: MCP over HTTP and stdio.
 - `cloud/`: auth, API keys, metering, billing, lifecycle emails, account erasure, autopilot, proxy ledger, alerts, queue watch.

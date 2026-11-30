@@ -50,9 +50,15 @@ export function pipelineProgress(logs, now = Date.now(), durableState = null) {
   const startedAt = current?.[1] || durableState?.stage_started_at;
   if (!stage || stage === 'queued' || stage === 'between_stages') return null;
   const startedMs = Date.parse(startedAt);
+  // The backend's own percentage for this stage (the source download), never
+  // one left over from a stage that has already ended.
+  const percent = durableState?.progress?.stage === stage
+    && Number.isFinite(durableState.progress.percent)
+    ? Math.round(durableState.progress.percent) : null;
   return {
     stage,
     label: labelFor(stage),
+    percent,
     elapsedSeconds: Number.isFinite(startedMs)
       ? Math.max(0, Math.floor((now - startedMs) / 1000)) : null,
   };

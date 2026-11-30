@@ -121,6 +121,21 @@ def stage_event(directory, event):
     return _update(directory, apply)
 
 
+def progress(directory, stage, percent):
+    """How far the active stage is, for the status poll.
+
+    Only the percentage is stored, not per-byte history: the snapshot is
+    rewritten on every poll and read whole by the dashboard.
+    """
+    def apply(state):
+        try:
+            value = max(0, min(100, int(percent)))
+        except (TypeError, ValueError):
+            return
+        state["progress"] = {"stage": str(stage), "percent": value, "at": _now()}
+    return _update(directory, apply)
+
+
 def clip_ready(directory, index, filename):
     def apply(state):
         ready = state.setdefault("ready_files", {})

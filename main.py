@@ -118,6 +118,17 @@ JUMP_CONFIRM_FRAMES = max(int(os.environ.get("JUMP_CONFIRM_FRAMES", "3")), 1)
 # SmoothedCameraman.begin_scene). 0 restores the old behaviour.
 SCENE_CUT_RESET = os.environ.get("SCENE_CUT_RESET", "1") != "0"
 
+# A face at least this wide, as a fraction of the frame width, is already wider
+# than the 9:16 window a vertical crop can show: on a 1920x1080 source that
+# window is 1080 * 9/16 = 607px of 1920, i.e. 0.316. A face box that large means
+# a CLOSE-UP (a selfie, a handheld vlog, someone leaning into the lens), and
+# cropping it to 9:16 can only cut the head apart and blow the rest up — the
+# complaint "it zoom too much" on a Rome vlog whose every TRACK scene carried a
+# 609-835px face (audited 28-nov-2026). Such a scene is not a portrait to
+# re-frame, so it renders GENERAL (full width over a blurred bed) and keeps the
+# composition it was shot with. 0 restores the old one-face-is-TRACK rule.
+CLOSE_UP_FACE_FRACTION = float(os.environ.get("CLOSE_UP_FACE_FRACTION", "0.32"))
+
 
 class SmoothedCameraman:
     """
@@ -570,6 +581,19 @@ def create_general_frame(frame, output_width, output_height):
 # that contain the failure mode; this corpus has almost none.
 
 
+def close_up_face(width_fractions):
+    """True when the subject is already wider than the 9:16 crop window.
+
+    ``width_fractions``: the widest face box's width over the frame width, once
+    per sampled frame. The median, not the mean: one misdetection at one sample
+    must not send a whole scene to GENERAL on its own.
+    """
+    if CLOSE_UP_FACE_FRACTION <= 0 or not width_fractions:
+        return False
+    ordered = sorted(width_fractions)
+    return ordered[len(ordered) // 2] >= CLOSE_UP_FACE_FRACTION
+
+
 def analyze_scenes_strategy(video_path, scenes):
     """
     Analyzes each scene to determine if it should be TRACK (Single person) or GENERAL (Group/Wide).
@@ -597,6 +621,8 @@ def analyze_scenes_strategy(video_path, scenes):
         plan.extend((si, f_idx) for f_idx in frames_to_check)
 
     counts_per_scene = [[] for _ in scenes]
+    # Widest face per sampled frame: a close-up cannot be cropped to 9:16.
+    widths_per_scene = [[] for _ in scenes]
     frames = frame_sampler.read_at_path(video_path, cap, [f_idx for _si, f_idx in plan])
     for (si, _f_idx), frame in tqdm(zip(plan, frames), total=len(plan),
                                     desc="   Analyzing Scenes"):
@@ -611,8 +637,11 @@ def analyze_scenes_strategy(video_path, scenes):
         # Detect faces
         candidates = detect_face_candidates(frame)
         counts_per_scene[si].append(len(candidates))
+        if candidates:
+            widths_per_scene[si].append(
+                max(c["box"][2] for c in candidates) / float(frame.shape[1]))
 
-    for face_counts in counts_per_scene:
+    for index, face_counts in enumerate(counts_per_scene):
         # Decision Logic
         if not face_counts:
             avg_faces = 0
@@ -623,8 +652,15 @@ def analyze_scenes_strategy(video_path, scenes):
         # 0 faces -> GENERAL (Landscape/B-roll)
         # 1 face -> TRACK
         # > 1.2 faces -> GENERAL (Group)
+        # a close-up face -> CLOSE_UP (already wider than the crop; see
+        # CLOSE_UP_FACE_FRACTION and reframe_v2.CLOSE_UP_CONTENT_HEIGHT_RATIO)
 
-        if avg_faces > 1.2 or avg_faces < 0.5:
+        close_up = close_up_face(widths_per_scene[index])
+        if close_up:
+            print(f"   🔍 Close-up subject on scene {index + 1}: keeping the whole "
+                  f"shot instead of cropping into the subject.")
+            strategies.append('CLOSE_UP')
+        elif avg_faces > 1.2 or avg_faces < 0.5:
             strategies.append('GENERAL')
         else:
             strategies.append('TRACK')
@@ -874,6 +910,52 @@ def _content_block(error_text):
     return None
 
 
+# Written after a source lands in a job directory, so a retry or a resume in
+# that same directory reuses the file instead of downloading it again. It is
+# a dot file: /videos refuses dot segments, and the sweeps own the directory.
+SOURCE_MARKER = ".source.json"
+
+
+def _job_source_already_here(output_dir, url):
+    """The source a previous attempt of THIS job already downloaded, or None.
+
+    A container restart or an auto-retry re-runs main.py in the same job
+    directory with the same command line. Downloading the source again cost
+    50 s on the observed job (prod-like run, 26-nov-2026) and the file was
+    sitting there the whole time. Only a whole, uncut source is reused: a
+    metered job's local copy may be the cut preview, so it is left alone.
+    """
+    if (os.environ.get("MAX_SOURCE_MINUTES", "").strip()
+            or os.environ.get("SOURCE_CAP_MINUTES", "").strip()):
+        return None
+    try:
+        with open(os.path.join(output_dir, SOURCE_MARKER), encoding="utf-8") as source:
+            entry = json.load(source)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(entry, dict) or entry.get("url") != url:
+        return None
+    name = entry.get("file")
+    if not isinstance(name, str) or os.path.basename(name) != name:
+        return None
+    path = os.path.join(output_dir, name)
+    try:
+        if os.path.getsize(path) > 1024:
+            return path
+    except OSError:
+        return None
+    return None
+
+
+def _remember_job_source(output_dir, url, path):
+    """Record which file in this job directory is the source of ``url``."""
+    try:
+        write_json_atomic(os.path.join(output_dir, SOURCE_MARKER),
+                          {"url": url, "file": os.path.basename(path)})
+    except Exception as e:
+        print(f"⚠️ Could not record the downloaded source ({type(e).__name__}).")
+
+
 def download_youtube_video(url, output_dir=".", on_audio=None, allow_paid=True,
                            cap_minutes=None, route_out=None, use_cache=False):
     """Download ``url`` with only public addresses resolvable (ssrf_guard): the
@@ -881,6 +963,14 @@ def download_youtube_video(url, output_dir=".", on_audio=None, allow_paid=True,
     of an extracted page, a DNS answer that changes after the check)."""
     import ssrf_guard
     import source_cache
+    existing = _job_source_already_here(output_dir, url)
+    if existing:
+        print("♻️ This job already downloaded its source; reusing that file.")
+        if isinstance(route_out, dict):
+            route_out.update({"winner": "job_dir", "paid_bytes": 0, "attempts": []})
+        print("PROXY_ROUTE=" + json.dumps({"winner": "job_dir", "paid_bytes": 0,
+                                           "attempts": []}, ensure_ascii=False))
+        return existing, os.path.splitext(os.path.basename(existing))[0]
     # A YouTube video another job downloaded whole in the last hours is taken
     # from the download cache: no YouTube request, no account spent
     # (source_cache.py). Only for a job process (``use_cache``): a miss can
@@ -907,11 +997,13 @@ def download_youtube_video(url, output_dir=".", on_audio=None, allow_paid=True,
                         cap_minutes=cap_minutes, route_out=route)
                 if source_cache.is_whole_free_download(route):
                     source_cache.store(url, path, title)
+                _remember_job_source(output_dir, url, path)
                 return path, title
     route = {"winner": "cache", "paid_bytes": 0, "attempts": []}
     if isinstance(route_out, dict):
         route_out.update(route)
     print("PROXY_ROUTE=" + json.dumps(route, ensure_ascii=False))
+    _remember_job_source(output_dir, url, hit[0])
     return hit
 
 
@@ -1040,11 +1132,34 @@ def _download_youtube_video(url, output_dir=".", on_audio=None, allow_paid=True,
     # fragments/streams. Reported to app.py via the PROXY_BYTES= line below.
     _dl_bytes = {"total": 0, "partial": 0}
 
+    # Live percentage for the download stage, which the API turns into job state
+    # (PIPELINE_PROGRESS): a 9-minute 1080p fetch and a hung one read the same in
+    # the dashboard without it. The bytes are already in hand from the hook.
+    _dl_progress = {"total": 0, "done": 0, "at": 0.0}
+
+    def _report_download_progress(done, total):
+        if not total:
+            return
+        if done < total and time.time() - _dl_progress["at"] < 3.0:
+            return
+        _dl_progress["at"] = time.time()
+        percent = max(0, min(99, int(done * 100 / total)))
+        print("PIPELINE_PROGRESS " + json.dumps(
+            {"stage": "youtube_download", "percent": percent},
+            separators=(",", ":")), flush=True)
+
     def _progress_hook(d):
         if d.get('status') == 'downloading':
             # Bytes of a fragment still in flight: a failed attempt has
             # already paid for these even though 'finished' never fires.
             _dl_bytes["partial"] = int(d.get('downloaded_bytes') or 0)
+            # A merged video+audio fetch reports each stream separately; the
+            # video stream is ~97% of the bytes, so it is the honest percentage.
+            stream_total = int(d.get('total_bytes') or d.get('total_bytes_estimate') or 0)
+            if stream_total >= _dl_progress["total"]:
+                _dl_progress["total"] = stream_total
+                _dl_progress["done"] = int(d.get('downloaded_bytes') or 0)
+                _report_download_progress(_dl_progress["done"], stream_total)
         elif d.get('status') == 'finished':
             _dl_bytes["partial"] = 0
             _dl_bytes["total"] += int(d.get('total_bytes')
@@ -1902,7 +2017,7 @@ def process_video_to_vertical(input_video, final_output_video, aspect_ratio=ASPE
             current_strategy = scene_strategies[current_scene_index] if current_scene_index < len(scene_strategies) else 'TRACK'
             
             # Apply Strategy
-            if current_strategy == 'GENERAL':
+            if current_strategy in ('GENERAL', 'CLOSE_UP'):
                 # "Plano General" -> Blur Background + Fit Width
                 output_frame = create_general_frame(frame, OUTPUT_WIDTH, OUTPUT_HEIGHT)
                 
@@ -2171,6 +2286,47 @@ def clear_transcript_checkpoint(output_dir):
 
 
 CLIP_RETRY_PAUSE_SECONDS = float(os.environ.get("CLIP_RETRY_PAUSE_SECONDS", "10"))
+
+
+def _previous_served_renders(output_dir, output_format=None):
+    """Clips a previous attempt of this job rendered and announced, by cut.
+
+    An auto-retry, a manual retry or a restart after a deploy re-runs main.py
+    in the job's own directory. Re-rendering a clip that is already complete
+    costs ~30 s of ffmpeg each (measured on the GTX 1050 Ti host, 26-nov-2026:
+    ten clips took 315 s) and produced the same bytes. Keyed by the exact cut
+    so a changed candidate never inherits another clip's file, and only for
+    the same output format.
+    """
+    found = {}
+    try:
+        names = [n for n in os.listdir(output_dir) if n.endswith("_metadata.json")]
+    except OSError:
+        return found
+    for name in names:
+        try:
+            with open(os.path.join(output_dir, name), encoding="utf-8") as source:
+                previous = json.load(source)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(previous, dict):
+            continue
+        if output_format and previous.get("output_format") not in (None, output_format):
+            continue
+        for entry in previous.get("shorts") or []:
+            if not isinstance(entry, dict) or entry.get("render_status") != "completed":
+                continue
+            served = entry.get("served_file")
+            if (not isinstance(served, str) or not served.endswith(".mp4")
+                    or os.path.basename(served) != served):
+                continue
+            try:
+                key = (round(float(entry.get("start")), 2),
+                       round(float(entry.get("end")), 2))
+            except (TypeError, ValueError):
+                continue
+            found.setdefault(key, entry)
+    return found
 
 
 def clip_render_order(shorts):
@@ -2961,7 +3117,8 @@ if __name__ == '__main__':
         # every metered job but only cuts a download clearly longer than the
         # reservation; when it does, the early result is dropped below.
         early = {"lock": threading.Lock(), "done": threading.Event(), "started": False,
-                 "abandoned": False, "invalid": False, "transcript": None}
+                 "abandoned": False, "invalid": False, "transcript": None,
+                 "audio_duration": None}
 
         def _early_work(audio_path, audio_duration):
             try:
@@ -2982,12 +3139,13 @@ if __name__ == '__main__':
                 if early["abandoned"]:
                     return
                 early["started"] = True
+                early["audio_duration"] = audio_duration
             threading.Thread(target=_early_work, args=(audio_path, audio_duration),
                              daemon=True).start()
 
         use_early = (not args.skip_analysis and not args.transcript
                      and not args.prepare_only
-                     and os.environ.get("EARLY_AUDIO", "0").strip() == "1"
+                     and os.environ.get("EARLY_AUDIO", "1").strip() != "0"
                      and not os.environ.get("MAX_SOURCE_MINUTES", "").strip()
                      and not os.path.exists(os.path.join(output_dir, TRANSCRIPT_CHECKPOINT)))
         with pipeline_stage("youtube_download"):
@@ -3014,6 +3172,13 @@ if __name__ == '__main__':
     if not os.path.exists(input_video):
         print(f"❌ Input file not found: {input_video}")
         exit(1)
+
+    # Read before anything rewrites the job's metadata: what the previous
+    # attempt already finished is reused by the render loop below.
+    previous_renders = _previous_served_renders(output_dir, output_format)
+    if previous_renders:
+        print(f"♻️ {len(previous_renders)} clip(s) of a previous attempt are still "
+              f"complete; they will not be rendered again.")
 
     # Quota-wall offer: only the first N minutes were paid for (see
     # cap_source_duration). Must run before anything reads the file.
@@ -3050,6 +3215,31 @@ if __name__ == '__main__':
             if _job_scratch:
                 job_temp.enforce_limit(_job_scratch, "scene analysis")
         sys.exit(0)
+
+    # Streamer layout mode (opt-in per job, off by default): the facecam and
+    # gameplay regions are a property of the SOURCE, so they are detected once
+    # here and written next to the job. Every clip's reframe then reads the same
+    # JSON (STREAMER_LAYOUT_FILE) instead of sampling the video again. Doing it
+    # before the clip loop also means the first clip's render already has the
+    # geometry, provisional or not.
+    import streamer_compose
+    _streamer_cfg = streamer_compose.job_config()
+    if _streamer_cfg.get("enabled"):
+        import streamer_layout
+        _streamer_path = _streamer_cfg.get("layout_file") or os.path.join(
+            output_dir, "streamer_layout.json")
+        with pipeline_stage("streamer_layout_detection"):
+            print("   🎮 Streamer layout: detecting facecam and gameplay…", flush=True)
+            _streamer_detection = streamer_layout.detect_and_save(
+                input_video, _streamer_path)
+        os.environ["STREAMER_LAYOUT_FILE"] = _streamer_path
+        print(f"   🎮 Detected {_streamer_detection.get('layout')} "
+              f"(confidence {float(_streamer_detection.get('confidence') or 0):.2f})",
+              flush=True)
+        if not (streamer_layout.usable_for_auto(_streamer_detection)
+                or _streamer_cfg.get("composition") not in (None, "auto")):
+            print("   ⚠️ Low confidence — clips use the normal framing unless a "
+                  "layout was chosen by hand.", flush=True)
 
     # Layout choice is per SOURCE video, not per clip, but the optional Gemini
     # request must not hold up the first local clip. Compute the decision in a
@@ -3181,16 +3371,20 @@ if __name__ == '__main__':
             with early_state["lock"]:
                 early_state["abandoned"] = True  # a late audio would only duplicate work
                 started = early_state["started"]
+                audio_seconds = early_state.get("audio_duration")
             if started:
                 try:
                     early_wait = max(5.0, float(os.environ.get(
-                        "EARLY_TRANSCRIPT_TIMEOUT_SECONDS", "180")))
+                        "EARLY_TRANSCRIPT_TIMEOUT_SECONDS", "")))
                 except ValueError:
-                    early_wait = 180.0
+                    # No explicit cap: six times realtime for this audio plus
+                    # five minutes. Whisper runs at 2.2-2.7x realtime on this
+                    # host, so only a stuck run ever reaches that.
+                    early_wait = max(600.0, 6.0 * float(audio_seconds or 0) + 300.0)
                 if not early_state["done"].wait(timeout=early_wait):
-                    raise TimeoutError(
-                        f"Early audio transcription did not finish within {early_wait:g}s; "
-                        "stopping instead of starting a duplicate transcription.")
+                    print(f"⏳ The transcript made while the video downloaded is "
+                          f"still going after {early_wait / 60:.0f} min; "
+                          f"transcribing the source normally instead.")
                 if not early_state["invalid"] and early_state["transcript"] is not None:
                     transcript = early_state["transcript"]
                     print(f"♻️ Using the transcript made while the video downloaded "
@@ -3416,6 +3610,16 @@ if __name__ == '__main__':
             # --keep-original) or in uploads/ (upload jobs).
             clips_data['source_video'] = os.path.basename(input_video)
             clips_data['output_format'] = output_format
+            # Processing configuration travels with the result, so a project
+            # restored from the library knows it was composed as a streamer
+            # layout and with which regions.
+            if os.environ.get("STREAMER_LAYOUT_MODE") == "1":
+                import streamer_layout as _streamer_mod
+                _streamer_file = os.environ.get("STREAMER_LAYOUT_FILE")
+                clips_data['streamer_layout'] = (
+                    _streamer_mod.load(_streamer_file) if _streamer_file else None)
+                clips_data['streamer_composition'] = (
+                    _streamer_cfg.get("composition") or "auto")
             if source_subtitle_band:
                 clips_data['source_subtitle_band'] = source_subtitle_band
             metadata_file = os.path.join(output_dir, f"{video_title}_metadata.json")
@@ -3432,6 +3636,32 @@ if __name__ == '__main__':
             def _process_one_clip_body(i, clip):
                 if clip.get('pre_rendered'):
                     return True
+                # A previous attempt of this job may have finished exactly this
+                # cut already (retry, restart, redeploy). Keep it.
+                try:
+                    previous = previous_renders.get(
+                        (round(float(clip['start']), 2), round(float(clip['end']), 2)))
+                except (TypeError, ValueError, KeyError):
+                    previous = None
+                if previous:
+                    served = previous.get('served_file')
+                    served_path = os.path.join(output_dir, served) if served else ''
+                    if (served_path and os.path.isfile(served_path)
+                            and os.path.getsize(served_path) > 0):
+                        clip['render_status'] = 'completed'
+                        clip['served_file'] = served
+                        clip['reused_render'] = True
+                        for key in ('thumbnail_file', 'layout_ranges', 'auto_hook',
+                                    'viral_hook_text', 'caption_style'):
+                            if previous.get(key):
+                                clip[key] = previous[key]
+                        thumb = clip.get('thumbnail_file')
+                        if (isinstance(thumb, str) and thumb
+                                and not os.path.isfile(os.path.join(output_dir, thumb))):
+                            clip.pop('thumbnail_file', None)
+                        print(f"   ♻️ Clip {i+1} was already rendered by an earlier attempt — kept.")
+                        print(f"CLIP_READY {i} {served}")
+                        return True
                 clip['render_status'] = 'rendering'
                 clip.pop('render_error', None)
                 clip.pop('thumbnail_error', None)
@@ -3542,6 +3772,7 @@ if __name__ == '__main__':
                         # Printed only after the full chain (reframe, watermark,
                         # hook, captions) so the file is complete when it is
                         # announced, never one that ffmpeg is still writing.
+                        clip['served_file'] = os.path.basename(served)
                         print(f"CLIP_READY {i} {os.path.basename(served)}")
                     return success
                 except Exception as exc:
@@ -3648,6 +3879,31 @@ if __name__ == '__main__':
             # Persist final per-clip status, errors, thumbnails, and hook
             # metadata after every independent render has settled.
             write_json_atomic(metadata_file, clips_data, indent=2)
+
+            # One SEO/AEO/GEO package per clip, built from that clip's own
+            # slice of the transcript (clip_metadata.py). Preview only: this
+            # writes a sidecar the dashboard shows, it never publishes. It runs
+            # after rendering so a model call can never delay or fail a clip,
+            # never overwrites a record the user edited, and swallows its own
+            # errors - a job with no copy is still a completed job.
+            if os.environ.get("CLIP_METADATA", "1") == "1":
+                try:
+                    import clip_metadata
+                    _meta_job_id = os.path.basename(os.path.abspath(output_dir))
+                    print("   🏷️  Generating per-clip metadata…")
+                    _meta = clip_metadata.generate_missing(
+                        output_dir, _meta_job_id, clips_data['shorts'],
+                        clips_data.get('transcript') or {},
+                        groq_api_key=(os.environ.get("CLIP_METADATA_GROQ_API_KEY")
+                                      if "CLIP_METADATA_GROQ_API_KEY" in os.environ else None),
+                        gemini_api_key=(os.environ.get("CLIP_METADATA_GEMINI_API_KEY")
+                                        if "CLIP_METADATA_GEMINI_API_KEY" in os.environ else None))
+                    print(f"   Metadata: {_meta['generated']} generated, "
+                          f"{_meta['skipped']} cached, {_meta['pending']} pending, "
+                          f"{_meta['failed']} failed.")
+                except Exception as meta_error:
+                    print(f"   ⚠️  Clip metadata skipped "
+                          f"({type(meta_error).__name__}: {meta_error}).")
 
     # Clean up original if requested
     if args.url and not args.keep_original and os.path.exists(input_video):

@@ -95,7 +95,16 @@ also floors the foreground at the height where the source fills the output
 width, so an explicit GENERAL override on a portrait clip cannot shrink it.
 
 - **TRACK** (single subject): MediaPipe face detection + YOLOv8 fallback with
-  "Heavy Tripod" stabilization.
+  "Heavy Tripod" stabilization. One face is what the classifier asks for, but a
+  face is not enough: the crop is 607px of a 1920px frame, so a face box of
+  ~610px and up is a **close-up** that the 9:16 window cannot hold. Those scenes
+  are sent to **CLOSE_UP** instead (`close_up_face`, `CLOSE_UP_FACE_FRACTION`
+  0.32 of the frame width, median of the sampled frames; 0 restores the old
+  rule): the full composition over a blurred bed, with a taller picture band
+  than GENERAL's (`CLOSE_UP_CONTENT_HEIGHT_RATIO` 0.58 against 0.42) because at
+  0.42 the filler around a face that close reads as a giant blurred chin.
+  Without it, a selfie vlog's every scene became a giant, cut-off head
+  (28-nov-2026: 609-835px faces, all rendered TRACK).
 - **GENERAL** (groups/landscapes): blurred-background layout preserving full width.
 - **SPLIT** (two-shot conversation, `split_layout.py`, `SPLIT_LAYOUT=1`): both
   speakers stacked in half-frames. v2 engine only; a fallback to the v1 loop

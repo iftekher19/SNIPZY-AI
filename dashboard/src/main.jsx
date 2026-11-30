@@ -8,6 +8,7 @@ import PricingPage from './components/PricingPage'
 import AccountPage from './components/AccountPage'
 import LoginModal from './components/LoginModal'
 import { readPendingPlan } from './lib/pendingPlan'
+import { readLockToken, verifyLockToken } from './lib/appLock'
 import { track } from './lib/analytics'
 import { applyConsent } from './lib/consent'
 import CookieBanner from './components/CookieBanner'
@@ -15,6 +16,7 @@ import CookieBanner from './components/CookieBanner'
 const App = lazy(() => import('./App.jsx'))
 const Legal = lazy(() => import('./Legal.jsx'))
 const OAuthConsent = lazy(() => import('./components/OAuthConsent'))
+const AppLockGate = lazy(() => import('./components/AppLockGate'))
 
 function PageShell({ title, children }) {
   return (
@@ -103,6 +105,7 @@ function DeletedView() {
 }
 
 function Root() {
+  const { appLockEnabled, loading: authLoading } = useAuth();
   const resolveView = () => {
     const hash = window.location.hash || '';
     if (hash.startsWith('#/auth/')) return 'auth';       // AuthContext consumes then redirects
@@ -112,12 +115,13 @@ function Root() {
     if (hash.startsWith('#/pricing')) return 'pricing';
     if (hash.startsWith('#/login')) return 'login';
     if (hash === '#legal') return 'legal';
+    // This self-hosted build IS the product: a bare / (no hash at all) opens
+    // the app directly, with no marketing landing in front of it. The landing
+    // is still reachable on purpose at #landing.
+    if (!hash || hash === '#') return 'app';
     // The app lives at #app (and #app?tab=… deep links). Everything else,
-    // including a bare / and the section anchors (#features, #pricing…) and
-    // #landing, is the landing page. There is deliberately no "returning
-    // visitor" shortcut into the app: the static fallback is the landing, so
-    // swapping it for the app after hydration made / jump a second after load,
-    // and the logo of every page has to reach the landing.
+    // including the section anchors (#features, #pricing…) and #landing, is
+    // the landing page.
     if (hash === '#app' || hash.startsWith('#app?') || hash === '#/app') return 'app';
     return 'landing';
   };
@@ -128,16 +132,57 @@ function Root() {
     if (view === 'app') document.title = 'SNIPZY AI';
   }, [view]);
 
+  // Keep the address bar honest: / renders the app now, so put #app there
+  // instead of leaving a bare path that looks like the marketing site.
+  useEffect(() => {
+    if (window.location.hash) return;
+    window.history.replaceState(
+      null, '', `${window.location.pathname}${window.location.search}#app`);
+  }, []);
+
   useEffect(() => {
     const handleHashChange = () => setView(resolveView());
     window.addEventListener('hashchange', handleHashChange);
     return () => window.removeEventListener('hashchange', handleHashChange);
   }, []);
 
+  // Self-hosted start gate (app_lock.py): until the backend says this browser
+  // holds a valid session token, nothing but the sign-in page is rendered —
+  // not the landing, not a deep-linked tab. A locked install therefore opens
+  // on the password screen, which is the whole point of setting one.
+  const [lockChecked, setLockChecked] = useState(false);
+  const [unlocked, setUnlocked] = useState(false);
+  useEffect(() => {
+    if (authLoading) return undefined;   // /api/config not answered yet
+    if (!appLockEnabled) { setUnlocked(true); setLockChecked(true); return undefined; }
+    const token = readLockToken();
+    if (!token) { setUnlocked(false); setLockChecked(true); return undefined; }
+    let live = true;
+    verifyLockToken(token).then((ok) => {
+      if (!live) return;
+      setUnlocked(ok);
+      setLockChecked(true);
+    });
+    return () => { live = false; };
+  }, [appLockEnabled, authLoading]);
+
   const handleLaunchApp = () => {
     window.location.hash = '#app';
     setView('app');
   };
+
+  if (!lockChecked) {
+    // Same paper and wordmark as the gate, so the half-second before /api/config
+    // answers is not a white flash followed by a dark page.
+    return (
+      <div className="min-h-screen bg-paper flex items-center justify-center">
+        <span className="font-display text-lg text-ink opacity-70">SNIPZY <span className="text-brass">AI</span></span>
+      </div>
+    );
+  }
+  if (!unlocked) {
+    return <AppLockGate onUnlocked={() => setUnlocked(true)} />;
+  }
 
   if (view === 'legal') return <Legal />;
   if (view === 'pricing') return <PricingView />;

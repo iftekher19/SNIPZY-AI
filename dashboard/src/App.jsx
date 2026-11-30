@@ -33,6 +33,7 @@ import ProfileMenu from './components/ProfileMenu';
 import Modal from './components/ui/Modal';
 import DashboardPreferences from './components/DashboardPreferences';
 import { OverviewPage, MyVideosPage, PublishingQueuePage, ConnectedAccountsPage, PublishingHistoryPage } from './components/SnipzyDashboard';
+import AdminPanel from './components/AdminPanel';
 import { useAuth } from './contexts/AuthContext';
 import { apiFetch, apiJson, QuotaError, QUOTA_WALL_EVENT, openQuotaWall } from './lib/api';
 import { SOCIAL_PLATFORMS } from './lib/socialPlatforms';
@@ -188,7 +189,7 @@ const UserProfileSelector = ({ profiles, selectedUserId, onSelect, onConnect }) 
         className="flex items-center justify-between gap-1 bg-paper2 border border-rule2 rounded-input px-2 sm:px-3 py-2 text-sm text-ink2 hover:bg-paper3 transition-colors sm:min-w-[180px]"
       >
         <span className="flex items-center gap-2">
-          <div className="w-5 h-5 rounded-full bg-paper3 border border-rule flex items-center justify-center font-mono text-micro text-brass shrink-0">
+          <div className="flex items-center justify-center w-5 h-5 font-mono border rounded-full bg-paper3 border-rule text-micro text-brass shrink-0">
             {autoId ? "S" : (selectedProfile?.username?.substring(0, 1).toUpperCase() || "U")}
           </div>
           {autoId ? (
@@ -201,8 +202,8 @@ const UserProfileSelector = ({ profiles, selectedUserId, onSelect, onConnect }) 
       </button>
 
       {isOpen && (
-        <div className="absolute top-full mt-2 right-0 w-64 card overflow-hidden">
-          <div className="max-h-60 overflow-y-auto custom-scrollbar">
+        <div className="absolute right-0 w-64 mt-2 overflow-hidden top-full card">
+          <div className="overflow-y-auto max-h-60 custom-scrollbar">
             {profiles.map((profile) => (
               <button
                 key={profile.username}
@@ -210,14 +211,14 @@ const UserProfileSelector = ({ profiles, selectedUserId, onSelect, onConnect }) 
                   onSelect(profile.username);
                   setIsOpen(false);
                 }}
-                className="w-full flex items-center justify-between px-4 py-3 hover:bg-paper3 transition-colors text-left group border-b border-rule last:border-0"
+                className="flex items-center justify-between w-full px-4 py-3 text-left transition-colors border-b hover:bg-paper3 group border-rule last:border-0"
               >
                 <div className="flex items-center gap-3">
-                  <div className="w-8 h-8 rounded-full bg-paper3 flex items-center justify-center font-mono text-micro text-ink border border-rule shrink-0">
+                  <div className="flex items-center justify-center w-8 h-8 font-mono border rounded-full bg-paper3 text-micro text-ink border-rule shrink-0">
                     {isAutoProfileId(profile.username) ? "S" : profile.username.substring(0, 2).toUpperCase()}
                   </div>
                   <div className="min-w-0">
-                    <div className="text-sm font-medium text-ink2 group-hover:text-ink transition-colors truncate">
+                    <div className="text-sm font-medium truncate transition-colors text-ink2 group-hover:text-ink">
                       {isAutoProfileId(profile.username)
                         ? `Social profile ${profiles.indexOf(profile) + 1}`
                         : profile.username}
@@ -251,7 +252,7 @@ const UserProfileSelector = ({ profiles, selectedUserId, onSelect, onConnect }) 
           {onConnect && (
             <button
               onClick={() => { setIsOpen(false); onConnect(); }}
-              className="w-full flex items-center gap-2 px-4 py-3 text-sm text-brass hover:bg-paper3 transition-colors text-left border-t border-rule"
+              className="flex items-center w-full gap-2 px-4 py-3 text-sm text-left transition-colors border-t text-brass hover:bg-paper3 border-rule"
             >
               <Share2 size={14} /> Connect / manage accounts
             </button>
@@ -1162,7 +1163,7 @@ function App() {
   // dropped so a reload does not keep forcing the tab.
   const [autopilotConnected, setAutopilotConnected] = useState(null); // connect outcome, see lib/connectReturn.js
   useEffect(() => {
-    const DEEP_LINK_TABS = ['overview', 'dashboard', 'history', 'publishing-queue', 'connected-accounts', 'publishing-history', 'settings', 'autopilot', 'thumbnails', 'saasshorts'];
+    const DEEP_LINK_TABS = ['overview', 'dashboard', 'history', 'publishing-queue', 'connected-accounts', 'publishing-history', 'settings', 'autopilot', 'thumbnails', 'saasshorts', 'admin'];
     const apply = () => {
       const hash = window.location.hash || '';
       if (!hash.startsWith('#app?')) return;
@@ -1368,6 +1369,16 @@ function App() {
         // The stretch picked under the cost line (seconds); absent = whole video.
         source_start: data.sourceStart ?? null,
         source_end: data.sourceEnd ?? null,
+        // Streamer layout mode is opt-in and OFF unless the user ticked it;
+        // when off nothing is sent, so the request is byte-identical to the
+        // pre-feature one. Regions only travel for the manual crop.
+        ...(data.streamerLayoutMode ? {
+          streamer_layout_mode: '1',
+          streamer_composition: data.streamerComposition || 'auto',
+          streamer_cam_ratio: data.streamerCamRatio ?? null,
+          streamer_facecam: data.facecam ? JSON.stringify(data.facecam) : null,
+          streamer_content: data.content ? JSON.stringify(data.content) : null,
+        } : {}),
       };
 
       if (data.type === 'url') {
@@ -1535,6 +1546,7 @@ function App() {
     { id: 'ai-agent', ord: '10', icon: Bot, label: 'AI Agent', short: 'agent', byok: true },
     { id: 'ugc-gallery', ord: '11', icon: LayoutGrid, label: 'UGC Gallery', short: 'gallery' },
     { id: 'thumbnails', ord: '12', icon: Image, label: 'YouTube Studio', short: 'studio' },
+    { id: 'admin', ord: '13', icon: Terminal, label: 'Operations', short: 'ops' },
   ];
   const navItems = [...primaryNavItems, ...toolNavItems];
   const activeNav = navItems.find((n) => n.id === activeTab);
@@ -1561,35 +1573,35 @@ function App() {
     <>
       <a
         href="#landing"
-        className="flex items-center gap-2 px-3 py-2 text-xs lowercase text-muted hover:text-ink2 transition-colors"
+        className="flex items-center gap-2 px-3 py-2 text-xs lowercase transition-colors text-muted hover:text-ink2"
       >
         <Globe size={14} className="shrink-0" />
         <span className={collapsed ? 'hidden lg:block truncate' : 'truncate'}>landing page</span>
       </a>
       <a
-        href="https://github.com/mutonby/openshorts"
+        href="https://github.com/iftekher19/SNIPZY-AI.git"
         target="_blank"
         rel="noopener noreferrer"
-        className="flex items-center gap-2 px-3 py-2 text-xs lowercase text-muted hover:text-ink2 transition-colors"
+        className="flex items-center gap-2 px-3 py-2 text-xs lowercase transition-colors text-muted hover:text-ink2"
       >
         <svg height="14" viewBox="0 0 16 16" version="1.1" width="14" aria-hidden="true" fill="currentColor" className="shrink-0"><path fillRule="evenodd" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"></path></svg>
-        <span className={collapsed ? 'hidden lg:block truncate' : 'truncate'}>open source</span>
+        <span className={collapsed ? 'hidden lg:block truncate' : 'truncate'}>Private Repository</span>
       </a>
       {billingEnabled && (
         <a
           href="#/pricing"
-          className="flex items-center gap-2 px-3 py-2 text-xs lowercase text-muted hover:text-ink2 transition-colors"
+          className="flex items-center gap-2 px-3 py-2 text-xs lowercase transition-colors text-muted hover:text-ink2"
         >
           <Sparkles size={14} className="shrink-0" />
           <span className={collapsed ? 'hidden lg:block truncate' : 'truncate'}>plans &amp; pricing</span>
         </a>
       )}
       <a
-        href="mailto:info@openshorts.app"
-        className="flex items-center gap-2 px-3 py-2 text-xs lowercase text-muted hover:text-ink2 transition-colors"
+        href="mailto:iftekherakash6@gmail.com"
+        className="flex items-center gap-2 px-3 py-2 text-xs lowercase transition-colors text-muted hover:text-ink2"
       >
         <Mail size={14} className="shrink-0" />
-        <span className={collapsed ? 'hidden lg:block truncate' : 'truncate'}>info@openshorts.app</span>
+        <span className={collapsed ? 'hidden lg:block truncate' : 'truncate'}>iftekherakash6@gmail.com</span>
       </a>
     </>
   );
@@ -1597,15 +1609,15 @@ function App() {
   // Desktop rail: icon-only from md, labelled from lg. Below md it is gone
   // entirely — an unlabelled 80px rail ate a fifth of a phone screen.
   const Sidebar = () => (
-    <div className="hidden md:flex w-20 lg:w-64 bg-paper2 border-r border-rule flex-col h-full shrink-0 transition-all duration-300">
-      <a href="#app" onClick={() => goToTab('dashboard')} className="p-6 flex items-center gap-3" title="SNIPZY AI home">
-        <div className="w-8 h-8 bg-brass rounded-input flex items-center justify-center shrink-0 border border-rule text-paper font-semibold text-sm" aria-hidden="true">
+    <div className="flex-col hidden w-20 h-full transition-all duration-300 border-r md:flex lg:w-64 bg-paper2 border-rule shrink-0">
+      <a href="#app" onClick={() => goToTab('dashboard')} className="flex items-center gap-3 p-6" title="SNIPZY AI home">
+        <div className="flex items-center justify-center w-8 h-8 text-sm font-semibold border bg-brass rounded-input shrink-0 border-rule text-paper" aria-hidden="true">
           S
         </div>
-        <span className="font-display text-lg text-ink hidden lg:block">SNIPZY <span className="text-brass">AI</span></span>
+        <span className="hidden text-lg font-display text-ink lg:block">SNIPZY <span className="text-brass">AI</span></span>
       </a>
 
-      <nav className="flex-1 overflow-y-auto custom-scrollbar px-4 py-4">
+      <nav className="flex-1 px-4 py-4 overflow-y-auto custom-scrollbar">
         <div className="space-y-1">
         {primaryNavItems.map((item) => {
           const NavIcon = item.icon;
@@ -1623,18 +1635,18 @@ function App() {
                 <span className="absolute left-0 top-1.5 bottom-1.5 w-0.5 bg-brass rounded-full" aria-hidden="true" />
               )}
               <NavIcon size={18} className={`shrink-0 ${isActive ? 'text-brass' : ''}`} />
-              <span className="text-sm lowercase hidden lg:block flex-1 text-left truncate">{item.label}</span>
+              <span className="flex-1 hidden text-sm text-left lowercase truncate lg:block">{item.label}</span>
               {tabLocked(item.id)
-                ? <Lock size={12} className="shrink-0 hidden lg:block" />
-                : item.byok ? <span className="readout hidden lg:block">BYOK</span>
-                  : item.isNew ? <span className="badge-brass hidden lg:block">new</span> : null}
-              <span className="readout hidden lg:block">{item.ord}</span>
+                ? <Lock size={12} className="hidden shrink-0 lg:block" />
+                : item.byok ? <span className="hidden readout lg:block">BYOK</span>
+                  : item.isNew ? <span className="hidden badge-brass lg:block">new</span> : null}
+              <span className="hidden readout lg:block">{item.ord}</span>
             </button>
           );
         })}
         </div>
         <div className="my-4 border-t border-rule" />
-        <p className="eyebrow mb-2 px-3">Tools</p>
+        <p className="px-3 mb-2 eyebrow">Tools</p>
         <div className="space-y-1">
         {toolNavItems.map((item) => {
           const NavIcon = item.icon;
@@ -1644,15 +1656,15 @@ function App() {
               className={`relative w-full flex items-center gap-3 px-3 py-2.5 rounded-input transition-colors ${isActive ? 'bg-paper3 text-ink' : 'text-muted hover:text-ink2 hover:bg-paper3/50'}`}>
               {isActive && <span className="absolute left-0 top-1.5 bottom-1.5 w-0.5 bg-brass rounded-full" aria-hidden="true" />}
               <NavIcon size={18} className={`shrink-0 ${isActive ? 'text-brass' : ''}`} />
-              <span className="text-sm lowercase hidden lg:block flex-1 text-left truncate">{item.label}</span>
-              {item.byok ? <span className="readout hidden lg:block">BYOK</span> : item.isNew ? <span className="badge-brass hidden lg:block">new</span> : null}
+              <span className="flex-1 hidden text-sm text-left lowercase truncate lg:block">{item.label}</span>
+              {item.byok ? <span className="hidden readout lg:block">BYOK</span> : item.isNew ? <span className="hidden badge-brass lg:block">new</span> : null}
             </button>
           );
         })}
         </div>
       </nav>
 
-      <div className="p-4 border-t border-rule space-y-1">
+      <div className="p-4 space-y-1 border-t border-rule">
         <NavFooterLinks collapsed />
       </div>
     </div>
@@ -1672,29 +1684,29 @@ function App() {
         aria-hidden="true"
       />
       <div className="relative w-[17rem] max-w-[82vw] h-full bg-paper2 border-r border-rule flex flex-col animate-slide-in-left">
-        <div className="flex items-center justify-between px-5 h-14 border-b border-rule shrink-0">
+        <div className="flex items-center justify-between px-5 border-b h-14 border-rule shrink-0">
           <a href="#app" className="flex items-center gap-2.5" onClick={() => goToTab('dashboard')}>
-            <div className="w-7 h-7 bg-brass rounded-input border border-rule shrink-0 flex items-center justify-center text-paper font-semibold text-xs" aria-hidden="true">
+            <div className="flex items-center justify-center text-xs font-semibold border w-7 h-7 bg-brass rounded-input border-rule shrink-0 text-paper" aria-hidden="true">
               S
             </div>
-            <span className="font-display text-lg text-ink">SNIPZY <span className="text-brass">AI</span></span>
+            <span className="text-lg font-display text-ink">SNIPZY <span className="text-brass">AI</span></span>
           </a>
           <button
             onClick={() => setNavOpen(false)}
             aria-label="close navigation"
-            className="p-2 -mr-2 text-muted hover:text-ink transition-colors"
+            className="p-2 -mr-2 transition-colors text-muted hover:text-ink"
           >
             <X size={18} />
           </button>
         </div>
 
-        <nav className="flex-1 overflow-y-auto custom-scrollbar px-3 py-3">
+        <nav className="flex-1 px-3 py-3 overflow-y-auto custom-scrollbar">
           {navItems.map((item, index) => {
             const NavIcon = item.icon;
             const isActive = activeTab === item.id;
             return (
               <React.Fragment key={item.id}>
-              {index === primaryNavItems.length && <><div className="my-3 border-t border-rule" /><p className="eyebrow mb-2 px-3">Tools</p></>}
+              {index === primaryNavItems.length && <><div className="my-3 border-t border-rule" /><p className="px-3 mb-2 eyebrow">Tools</p></>}
               <button
                 onClick={() => goToTab(item.id)}
                 disabled={tabLocked(item.id)}
@@ -1731,7 +1743,7 @@ function App() {
     const tabs = primaryNavItems.filter((n) => n.primary);
     const moreActive = !tabs.some((t) => t.id === activeTab);
     return (
-      <nav className="md:hidden shrink-0 border-t border-rule bg-paper2/95 backdrop-blur-sm safe-bottom">
+      <nav className="border-t md:hidden shrink-0 border-rule bg-paper2/95 backdrop-blur-sm safe-bottom">
         <div className="flex items-stretch">
           {tabs.map((item) => {
             const NavIcon = item.icon;
@@ -1773,20 +1785,20 @@ function App() {
       <Sidebar />
       {navOpen && <MobileNavDrawer />}
 
-      <main className="flex-1 min-w-0 flex flex-col h-full overflow-hidden relative">
+      <main className="relative flex flex-col flex-1 h-full min-w-0 overflow-hidden">
         {/* Top Header */}
-        <header className="h-14 border-b border-rule bg-paper flex items-center justify-between gap-2 px-3 sm:px-6 shrink-0 z-10">
-          <div className="flex items-center gap-2 sm:gap-4 min-w-0">
+        <header className="z-10 flex items-center justify-between gap-2 px-3 border-b h-14 border-rule bg-paper sm:px-6 shrink-0">
+          <div className="flex items-center min-w-0 gap-2 sm:gap-4">
             {/* Mobile: the drawer handle, and the section name the icon rail
                 used to carry. Without it a phone has no "where am I". */}
             <button
               onClick={() => setNavOpen(true)}
               aria-label="open navigation"
-              className="md:hidden -ml-1 p-2 rounded-input text-muted active:bg-paper3 transition-colors shrink-0"
+              className="p-2 -ml-1 transition-colors md:hidden rounded-input text-muted active:bg-paper3 shrink-0"
             >
               <Menu size={20} />
             </button>
-            <span data-tutorial="nav-clips" className="md:hidden font-display lowercase text-base text-ink truncate">
+            <span data-tutorial="nav-clips" className="text-base lowercase truncate md:hidden font-display text-ink">
               {activeNav?.label || 'SNIPZY AI'}
             </span>
             {status !== 'idle' && (
@@ -1822,20 +1834,20 @@ function App() {
             )}
             {billingEnabled && isSignedIn && !isManaged && (
               <button onClick={() => setShowPlanChoice(true)}
-                className="btn-primary px-4 py-2 text-xs">
+                className="px-4 py-2 text-xs btn-primary">
                 Choose a plan
               </button>
             )}
             {billingEnabled && !isSignedIn && (
               <button onClick={() => setShowLogin(true)}
-                className="btn-ghost px-4 py-2 text-xs">
+                className="px-4 py-2 text-xs btn-ghost">
                 Sign in
               </button>
             )}
             {billingEnabled && isSignedIn && <ProfileMenu onUpgrade={isManaged ? openUpsell : null} />}
 
             <button onClick={() => goToTab('settings')} aria-label="Open settings" title="Settings"
-              className="rounded-input p-2 text-muted transition-colors hover:bg-paper3 hover:text-ink">
+              className="p-2 transition-colors rounded-input text-muted hover:bg-paper3 hover:text-ink">
               <Settings size={17} />
             </button>
 
@@ -1845,15 +1857,15 @@ function App() {
         {/* Session Recovery Banner */}
         {sessionRecovered && (
           <div className="mx-3 sm:mx-6 mt-2 px-3.5 sm:px-4 py-3 bg-paper2 border border-rule rounded-card flex items-start justify-between gap-3 animate-fade shrink-0">
-            <div className="flex items-start sm:items-center gap-2 text-sm text-ink2 flex-wrap min-w-0">
+            <div className="flex flex-wrap items-start min-w-0 gap-2 text-sm sm:items-center text-ink2">
               <RotateCcw size={16} className="text-brass shrink-0 mt-0.5 sm:mt-0" />
               <span className="font-medium">Session recovered</span>
-              <span className="text-muted text-xs">Your previous work has been restored.</span>
+              <span className="text-xs text-muted">Your previous work has been restored.</span>
             </div>
             <button
               onClick={() => setSessionRecovered(false)}
               aria-label="dismiss"
-              className="text-muted hover:text-ink transition-colors shrink-0 -m-1 p-1"
+              className="p-1 -m-1 transition-colors text-muted hover:text-ink shrink-0"
             >
               <X size={16} />
             </button>
@@ -1863,10 +1875,10 @@ function App() {
         {/* The restored job is no longer on the server (purged or not yours). */}
         {jobGone && (
           <div role="status" className="mx-3 sm:mx-6 mt-2 px-3.5 sm:px-4 py-3 bg-paper2 border border-rule rounded-card flex items-start justify-between gap-3 animate-fade shrink-0">
-            <div className="flex items-start sm:items-center gap-2 text-sm text-ink2 flex-wrap min-w-0">
+            <div className="flex flex-wrap items-start min-w-0 gap-2 text-sm sm:items-center text-ink2">
               <History size={16} className="text-brass shrink-0 mt-0.5 sm:mt-0" />
               <span className="font-medium">That project is no longer open</span>
-              <span className="text-muted text-xs">
+              <span className="text-xs text-muted">
                 {billingEnabled && isSignedIn
                   ? 'If it finished, its clips are saved in History.'
                   : 'The server has already cleared it. Start a new project to keep going.'}
@@ -1875,7 +1887,7 @@ function App() {
             <button
               onClick={() => setJobGone(false)}
               aria-label="dismiss"
-              className="text-muted hover:text-ink transition-colors shrink-0 -m-1 p-1"
+              className="p-1 -m-1 transition-colors text-muted hover:text-ink shrink-0"
             >
               <X size={16} />
             </button>
@@ -1889,7 +1901,7 @@ function App() {
         {advancedThisTab && <AdvancedBanner needsPlan={needsPlan} onKeys={() => goToTab('settings')} />}
 
         {/* Main Workspace */}
-        <div className="flex-1 overflow-hidden relative">
+        <div className="relative flex-1 overflow-hidden">
 
           {activeTab === 'overview' && (
             <OverviewPage
@@ -1938,6 +1950,8 @@ function App() {
             />
           )}
 
+          {activeTab === 'admin' && <AdminPanel />}
+
           {activeTab === 'history' && (
             <MyVideosPage
               libraryAvailable={billingEnabled && isSignedIn}
@@ -1954,13 +1968,13 @@ function App() {
 
           {/* View: Settings */}
           {activeTab === 'settings' && (
-            <div className="h-full overflow-y-auto p-4 sm:p-8 max-w-4xl mx-auto animate-fade">
-              <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4 mb-8">
+            <div className="h-full max-w-4xl p-4 mx-auto overflow-y-auto sm:p-8 animate-fade">
+              <div className="flex flex-col gap-4 mb-8 sm:flex-row sm:items-start sm:justify-between">
                 <div>
                   <p className="eyebrow mb-1.5">07 · SETTINGS</p>
-                  <h1 className="font-display lowercase text-2xl text-ink">Settings</h1>
+                  <h1 className="text-2xl lowercase font-display text-ink">Settings</h1>
                 </div>
-                <div className="flex items-center gap-2 text-xs text-muted mt-1">
+                <div className="flex items-center gap-2 mt-1 text-xs text-muted">
                   <Shield size={12} className="text-ok shrink-0" /> Privacy: keys only live in your browser (sent to backend just to process)
                 </div>
               </div>
@@ -1969,45 +1983,45 @@ function App() {
                   how-to lives here; cloud users get it (with OAuth) in Account. */}
               {!billingEnabled && <div className="mb-6"><McpConnectCard cloud={false} /></div>}
               {isManaged ? (
-                <div className="card p-6 mb-2">
+                <div className="p-6 mb-2 card">
                   <div className="flex items-center justify-between mb-3">
                     <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-input bg-paper3 flex items-center justify-center shrink-0">
+                      <div className="flex items-center justify-center w-9 h-9 rounded-input bg-paper3 shrink-0">
                         <Shield size={16} className="text-brass" />
                       </div>
-                      <h2 className="text-base font-medium text-ink lowercase">Included in your plan</h2>
+                      <h2 className="text-base font-medium lowercase text-ink">Included in your plan</h2>
                     </div>
                     <span className="badge-ok">Managed</span>
                   </div>
-                  <p className="text-xs text-muted mb-5 leading-relaxed">
+                  <p className="mb-5 text-xs leading-relaxed text-muted">
                     Your plan includes the <strong>Clip Generator</strong> and <strong>YouTube Studio</strong>,
                     fully managed — no API keys required. AI Shorts &amp; dubbing use your own fal.ai / ElevenLabs
                     keys (below). Connect your social accounts to publish directly.
                   </p>
                   <div className="flex flex-wrap gap-2">
-                    <button onClick={handleConnectSocials} className="btn-primary py-2 px-4 text-sm">
+                    <button onClick={handleConnectSocials} className="px-4 py-2 text-sm btn-primary">
                       <Share2 size={16} /> Connect social accounts
                     </button>
-                    <button onClick={handleOpenCalendar} className="btn-quiet py-2 px-4 text-sm">
+                    <button onClick={handleOpenCalendar} className="px-4 py-2 text-sm btn-quiet">
                       <Calendar size={16} /> Content calendar
                     </button>
                   </div>
                 </div>
               ) : billingEnabled ? (
-                <div className="card p-6 mb-2">
+                <div className="p-6 mb-2 card">
                   <div className="flex items-center justify-between mb-3">
                     <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-input bg-paper3 flex items-center justify-center shrink-0">
+                      <div className="flex items-center justify-center w-9 h-9 rounded-input bg-paper3 shrink-0">
                         <Sparkles size={16} className="text-brass" />
                       </div>
-                      <h2 className="text-base font-medium text-ink lowercase">Choose your plan</h2>
+                      <h2 className="text-base font-medium lowercase text-ink">Choose your plan</h2>
                     </div>
                     <span className="badge-ok">Free plan available</span>
                   </div>
-                  <p className="text-xs text-muted mb-5 leading-relaxed">
+                  <p className="mb-5 text-xs leading-relaxed text-muted">
                     Generate shorts with zero setup — no API keys needed. Start free with 20 min/month, or go paid from $12/mo. Cancel anytime.
                   </p>
-                  <button onClick={() => setShowPlanChoice(true)} className="btn-primary py-2 px-4 text-sm">
+                  <button onClick={() => setShowPlanChoice(true)} className="px-4 py-2 text-sm btn-primary">
                     <Sparkles size={16} /> Choose a plan
                   </button>
                 </div>
@@ -2015,23 +2029,23 @@ function App() {
                 <>
               <KeyInput onKeySet={setApiKey} savedKey={apiKey} />
 
-              <div className="card p-4 sm:p-6 mt-8">
+              <div className="p-4 mt-8 card sm:p-6">
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
                   <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-input bg-paper3 flex items-center justify-center shrink-0">
+                    <div className="flex items-center justify-center w-9 h-9 rounded-input bg-paper3 shrink-0">
                       <Share2 size={16} className="text-brass" />
                     </div>
-                    <h2 className="text-base font-medium text-ink lowercase">Social Integration</h2>
+                    <h2 className="text-base font-medium lowercase text-ink">Social Integration</h2>
                   </div>
                   <span className="badge-warn">Required</span>
                 </div>
-                <p className="text-xs text-muted mb-6 leading-relaxed">
+                <p className="mb-6 text-xs leading-relaxed text-muted">
                   Required to publish your clips to TikTok, Instagram Reels, and YouTube Shorts via <strong>Upload-Post</strong>.
                   Includes a <strong>free tier</strong> (no credit card required).
                 </p>
                 <div className="space-y-4">
                   <label className="block text-sm text-muted">Upload-Post API Key</label>
-                  <div className="flex flex-col sm:flex-row gap-2">
+                  <div className="flex flex-col gap-2 sm:flex-row">
                     <input
                       type="password"
                       value={uploadPostKey}
@@ -2039,23 +2053,23 @@ function App() {
                       className="input-field"
                       placeholder="ey..."
                     />
-                    <button onClick={fetchUserProfiles} className="btn-quiet py-2 px-4 text-sm">
+                    <button onClick={fetchUserProfiles} className="px-4 py-2 text-sm btn-quiet">
                       Connect
                     </button>
                   </div>
-                  <div className="text-xs text-muted leading-relaxed">
+                  <div className="text-xs leading-relaxed text-muted">
                     Connect your Upload-Post account to enable one-click publishing.
-                    <div className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      <a href="https://app.upload-post.com/login" target="_blank" rel="noopener noreferrer" className="p-2 border border-rule rounded-input hover:bg-paper3 transition-colors flex flex-col gap-1">
-                        <span className="text-ink2 font-medium">1. Login</span>
+                    <div className="grid grid-cols-1 gap-2 mt-3 sm:grid-cols-3">
+                      <a href="https://app.upload-post.com/login" target="_blank" rel="noopener noreferrer" className="flex flex-col gap-1 p-2 transition-colors border border-rule rounded-input hover:bg-paper3">
+                        <span className="font-medium text-ink2">1. Login</span>
                         <span className="text-xs text-muted">Register account</span>
                       </a>
-                      <a href="https://app.upload-post.com/manage-users" target="_blank" rel="noopener noreferrer" className="p-2 border border-rule rounded-input hover:bg-paper3 transition-colors flex flex-col gap-1">
-                        <span className="text-ink2 font-medium">2. Profiles</span>
+                      <a href="https://app.upload-post.com/manage-users" target="_blank" rel="noopener noreferrer" className="flex flex-col gap-1 p-2 transition-colors border border-rule rounded-input hover:bg-paper3">
+                        <span className="font-medium text-ink2">2. Profiles</span>
                         <span className="text-xs text-muted">Create & Connect</span>
                       </a>
-                      <a href="https://app.upload-post.com/api-keys" target="_blank" rel="noopener noreferrer" className="p-2 border border-rule rounded-input hover:bg-paper3 transition-colors flex flex-col gap-1">
-                        <span className="text-ink2 font-medium">3. API Key</span>
+                      <a href="https://app.upload-post.com/api-keys" target="_blank" rel="noopener noreferrer" className="flex flex-col gap-1 p-2 transition-colors border border-rule rounded-input hover:bg-paper3">
+                        <span className="font-medium text-ink2">3. API Key</span>
                         <span className="text-xs text-muted">Generate key</span>
                       </a>
                     </div>
@@ -2070,23 +2084,23 @@ function App() {
                 </>
               )}
 
-              <div className="card p-4 sm:p-6 mt-8">
+              <div className="p-4 mt-8 card sm:p-6">
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
                   <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-input bg-paper3 flex items-center justify-center shrink-0">
+                    <div className="flex items-center justify-center w-9 h-9 rounded-input bg-paper3 shrink-0">
                       <Globe size={16} className="text-brass" />
                     </div>
-                    <h2 className="text-base font-medium text-ink lowercase">Video Translation</h2>
+                    <h2 className="text-base font-medium lowercase text-ink">Video Translation</h2>
                   </div>
                   <span className="readout">BYOK</span>
                 </div>
-                <p className="text-xs text-muted mb-6 leading-relaxed">
+                <p className="mb-6 text-xs leading-relaxed text-muted">
                   For <strong>AI Shorts &amp; dubbing</strong> — bring your own key. Translate your clips to different
                   languages using <strong>ElevenLabs</strong> AI dubbing (billed by ElevenLabs). Not covered by your plan.
                 </p>
                 <div className="space-y-4">
                   <label className="block text-sm text-muted">ElevenLabs API Key</label>
-                  <div className="flex flex-col sm:flex-row gap-2">
+                  <div className="flex flex-col gap-2 sm:flex-row">
                     <input
                       type="password"
                       value={elevenLabsKey}
@@ -2107,15 +2121,15 @@ function App() {
                       {elevenLabsSaved ? <><Check size={12} /> saved</> : 'Save'}
                     </button>
                   </div>
-                  <div className="text-xs text-muted leading-relaxed">
+                  <div className="text-xs leading-relaxed text-muted">
                     Get your API key from ElevenLabs to enable video translation.
-                    <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <a href="https://elevenlabs.io/sign-up" target="_blank" rel="noopener noreferrer" className="p-2 border border-rule rounded-input hover:bg-paper3 transition-colors flex flex-col gap-1">
-                        <span className="text-ink2 font-medium">1. Sign Up</span>
+                    <div className="grid grid-cols-1 gap-2 mt-3 sm:grid-cols-2">
+                      <a href="https://elevenlabs.io/sign-up" target="_blank" rel="noopener noreferrer" className="flex flex-col gap-1 p-2 transition-colors border border-rule rounded-input hover:bg-paper3">
+                        <span className="font-medium text-ink2">1. Sign Up</span>
                         <span className="text-xs text-muted">Create account</span>
                       </a>
-                      <a href="https://elevenlabs.io/app/settings/api-keys" target="_blank" rel="noopener noreferrer" className="p-2 border border-rule rounded-input hover:bg-paper3 transition-colors flex flex-col gap-1">
-                        <span className="text-ink2 font-medium">2. API Key</span>
+                      <a href="https://elevenlabs.io/app/settings/api-keys" target="_blank" rel="noopener noreferrer" className="flex flex-col gap-1 p-2 transition-colors border border-rule rounded-input hover:bg-paper3">
+                        <span className="font-medium text-ink2">2. API Key</span>
                         <span className="text-xs text-muted">Generate key</span>
                       </a>
                     </div>
@@ -2127,24 +2141,24 @@ function App() {
                 </div>
               </div>
 
-              <div className="card p-4 sm:p-6 mt-8">
+              <div className="p-4 mt-8 card sm:p-6">
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
                   <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-input bg-paper3 flex items-center justify-center shrink-0">
+                    <div className="flex items-center justify-center w-9 h-9 rounded-input bg-paper3 shrink-0">
                       <Sparkles size={16} className="text-brass" />
                     </div>
-                    <h2 className="text-base font-medium text-ink lowercase">AI Shorts (UGC Videos)</h2>
+                    <h2 className="text-base font-medium lowercase text-ink">AI Shorts (UGC Videos)</h2>
                   </div>
                   <span className="readout">BYOK</span>
                 </div>
-                <p className="text-xs text-muted mb-6 leading-relaxed">
+                <p className="mb-6 text-xs leading-relaxed text-muted">
                   Generate UGC-style videos with AI actors for any product or business using <strong>fal.ai</strong>.
                   <strong> Not covered by your plan</strong> — bring your own fal.ai + ElevenLabs keys (billed by those
                   providers, ~$0.65-2 per video). Your plan still covers the AI script &amp; orchestration.
                 </p>
                 <div className="space-y-4">
                   <label className="block text-sm text-muted">fal.ai API Key</label>
-                  <div className="flex flex-col sm:flex-row gap-2">
+                  <div className="flex flex-col gap-2 sm:flex-row">
                     <input
                       type="password"
                       value={falKey}
@@ -2165,15 +2179,15 @@ function App() {
                       {falSaved ? <><Check size={12} /> saved</> : 'Save'}
                     </button>
                   </div>
-                  <div className="text-xs text-muted leading-relaxed">
+                  <div className="text-xs leading-relaxed text-muted">
                     Get your API key from fal.ai to enable AI actor video generation.
-                    <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <a href="https://fal.ai/dashboard/keys" target="_blank" rel="noopener noreferrer" className="p-2 border border-rule rounded-input hover:bg-paper3 transition-colors flex flex-col gap-1">
-                        <span className="text-ink2 font-medium">1. Sign Up</span>
+                    <div className="grid grid-cols-1 gap-2 mt-3 sm:grid-cols-2">
+                      <a href="https://fal.ai/dashboard/keys" target="_blank" rel="noopener noreferrer" className="flex flex-col gap-1 p-2 transition-colors border border-rule rounded-input hover:bg-paper3">
+                        <span className="font-medium text-ink2">1. Sign Up</span>
                         <span className="text-xs text-muted">Create fal.ai account</span>
                       </a>
-                      <a href="https://fal.ai/dashboard/keys" target="_blank" rel="noopener noreferrer" className="p-2 border border-rule rounded-input hover:bg-paper3 transition-colors flex flex-col gap-1">
-                        <span className="text-ink2 font-medium">2. API Key</span>
+                      <a href="https://fal.ai/dashboard/keys" target="_blank" rel="noopener noreferrer" className="flex flex-col gap-1 p-2 transition-colors border border-rule rounded-input hover:bg-paper3">
+                        <span className="font-medium text-ink2">2. API Key</span>
                         <span className="text-xs text-muted">Generate key</span>
                       </a>
                     </div>
@@ -2194,71 +2208,71 @@ function App() {
 
           {/* View: AI Agent */}
           {activeTab === 'ai-agent' && (
-            <div className="h-full overflow-y-auto custom-scrollbar p-4 sm:p-6 md:p-10 animate-fade">
+            <div className="h-full p-4 overflow-y-auto custom-scrollbar sm:p-6 md:p-10 animate-fade">
               <div className="max-w-4xl mx-auto space-y-8">
 
                 {/* Header */}
                 <div className="space-y-3">
-                  <p className="eyebrow flex items-center gap-2">
+                  <p className="flex items-center gap-2 eyebrow">
                     <Bot size={12} /> 03 · AI AGENT · AUTONOMOUS SKILL
                   </p>
-                  <h1 className="font-display lowercase text-3xl md:text-4xl text-ink">
+                  <h1 className="text-3xl lowercase font-display md:text-4xl text-ink">
                     Your Personal Clipping Team
                   </h1>
-                  <p className="text-muted text-base md:text-lg leading-relaxed max-w-2xl">
+                  <p className="max-w-2xl text-base leading-relaxed text-muted md:text-lg">
                     Drop your videos in a folder and a team of AI clippers picks the viral moments, edits them, and queues them for your approval — like having a 24/7 short-form editing crew on autopilot.
                   </p>
                 </div>
 
                 {/* Mobile-format warning */}
-                <div className="px-4 py-3 rounded-card border border-rule bg-paper2 flex items-start gap-3">
+                <div className="flex items-start gap-3 px-4 py-3 border rounded-card border-rule bg-paper2">
                   <Smartphone size={18} className="text-warn shrink-0 mt-0.5" />
                   <div className="text-sm text-ink2">
-                    <p className="font-medium text-ink mb-1">Upload videos already in vertical (9:16) mobile format.</p>
-                    <p className="text-muted leading-relaxed">
+                    <p className="mb-1 font-medium text-ink">Upload videos already in vertical (9:16) mobile format.</p>
+                    <p className="leading-relaxed text-muted">
                       The agent does not reframe horizontal footage. Make sure every source video is shot or pre-cropped to mobile/portrait format before dropping it into the input folder.
                     </p>
                   </div>
                 </div>
 
                 {/* Workflow */}
-                <div className="grid md:grid-cols-3 gap-4">
-                  <div className="card p-5 space-y-2">
-                    <div className="w-10 h-10 rounded-input bg-paper3 flex items-center justify-center">
+                <div className="grid gap-4 md:grid-cols-3">
+                  <div className="p-5 space-y-2 card">
+                    <div className="flex items-center justify-center w-10 h-10 rounded-input bg-paper3">
                       <Upload size={18} className="text-brass" />
                     </div>
-                    <h3 className="font-medium text-ink lowercase">1. Drop your videos</h3>
-                    <p className="text-xs text-muted leading-relaxed">
+                    <h3 className="font-medium lowercase text-ink">1. Drop your videos</h3>
+                    <p className="text-xs leading-relaxed text-muted">
                       Put your long-form vertical footage in the watched folder. The skill picks one video per run.
                     </p>
                   </div>
 
-                  <div className="card p-5 space-y-2">
-                    <div className="w-10 h-10 rounded-input bg-paper3 flex items-center justify-center">
+                  <div className="p-5 space-y-2 card">
+                    <div className="flex items-center justify-center w-10 h-10 rounded-input bg-paper3">
                       <Users size={18} className="text-brass" />
                     </div>
-                    <h3 className="font-medium text-ink lowercase">2. AI clippers work</h3>
-                    <p className="text-xs text-muted leading-relaxed">
+                    <h3 className="font-medium lowercase text-ink">2. AI clippers work</h3>
+                    <p className="text-xs leading-relaxed text-muted">
                       Whisper transcribes, Gemini 3 Flash spots viral beats, FFmpeg cuts each clip and adds a hook overlay.
                     </p>
                   </div>
 
-                  <div className="card p-5 space-y-2">
-                    <div className="w-10 h-10 rounded-input bg-paper3 flex items-center justify-center">
+                  <div className="p-5 space-y-2 card">
+                    <div className="flex items-center justify-center w-10 h-10 rounded-input bg-paper3">
                       <CheckCircle2 size={18} className="text-brass" />
                     </div>
-                    <h3 className="font-medium text-ink lowercase">3. You validate, it ships</h3>
-                    <p className="text-xs text-muted leading-relaxed">
+                    <h3 className="font-medium lowercase text-ink">3. You validate, it ships</h3>
+                    <p className="text-xs leading-relaxed text-muted">
                       Approve the candidates you like and the skill auto-publishes them to TikTok, Reels and YouTube Shorts via Upload-Post.
                     </p>
                   </div>
                 </div>
 
                 {/* Repo CTA */}
-                <div className="card p-6 md:p-8 space-y-5">
-                  <div className="flex items-start justify-between gap-4 flex-wrap">
+                <div className="p-6 space-y-5 card md:p-8">
+                  <div className="flex flex-wrap items-start justify-between gap-4">
                     <div>
-                      <h2 className="font-display lowercase text-xl text-ink mb-1">skill-autoshorts</h2>
+                      <h2 className="mb-1 text-xl lowercase font-display text-ink">skill-autoshorts</h2>
                       <p className="text-sm text-muted">
                         The Claude Code skill that powers this workflow. Install it once and trigger it whenever you want a fresh batch of clips.
                       </p>
@@ -2267,24 +2281,24 @@ function App() {
                       href="https://github.com/mutonby/skill-autoshorts"
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="btn-primary py-2 px-4 text-sm shrink-0"
+                      className="px-4 py-2 text-sm btn-primary shrink-0"
                     >
                       View on GitHub <ExternalLink size={14} />
                     </a>
                   </div>
 
-                  <div className="bg-paper border border-rule rounded-card p-4 font-mono text-xs text-ink2 flex items-center justify-between gap-3">
+                  <div className="flex items-center justify-between gap-3 p-4 font-mono text-xs border bg-paper border-rule rounded-card text-ink2">
                     <span className="truncate">git clone https://github.com/mutonby/skill-autoshorts</span>
                     <button
                       onClick={() => navigator.clipboard.writeText('git clone https://github.com/mutonby/skill-autoshorts')}
-                      className="text-muted hover:text-ink transition-colors shrink-0"
+                      className="transition-colors text-muted hover:text-ink shrink-0"
                       title="Copy"
                     >
                       <Copy size={14} />
                     </button>
                   </div>
 
-                  <div className="grid sm:grid-cols-2 gap-3 text-sm">
+                  <div className="grid gap-3 text-sm sm:grid-cols-2">
                     <div className="flex items-start gap-2 text-ink2">
                       <Check size={16} className="text-brass shrink-0 mt-0.5" />
                       <span>Daily batch — picks one long video per run</span>
@@ -2311,7 +2325,7 @@ function App() {
           {/* View: UGC Gallery */}
           {activeTab === 'ugc-gallery' && (
             <div className="h-full overflow-y-auto custom-scrollbar animate-fade">
-              <div className="max-w-6xl mx-auto p-4 sm:p-6 md:p-8">
+              <div className="max-w-6xl p-4 mx-auto sm:p-6 md:p-8">
                 <UGCGallery />
               </div>
             </div>
@@ -2320,7 +2334,7 @@ function App() {
           {/* View: Autopilot */}
           {activeTab === 'autopilot' && (
             <div className="h-full overflow-y-auto custom-scrollbar animate-fade">
-              <div className="max-w-6xl mx-auto p-4 sm:p-6 md:p-8">
+              <div className="max-w-6xl p-4 mx-auto sm:p-6 md:p-8">
                 {isSignedIn ? (
                   <AutopilotTab
                     onOpenProject={restoreProject}
@@ -2328,10 +2342,10 @@ function App() {
                     justConnected={autopilotConnected}
                   />
                 ) : (
-                  <div className="max-w-2xl mx-auto card p-8 text-center">
+                  <div className="max-w-2xl p-8 mx-auto text-center card">
                     <Rocket size={28} className="mx-auto mb-4 text-brass" />
-                    <h1 className="font-display lowercase text-2xl text-ink mb-2">your channel, clipped on its own</h1>
-                    <p className="text-muted text-sm mb-6">
+                    <h1 className="mb-2 text-2xl lowercase font-display text-ink">your channel, clipped on its own</h1>
+                    <p className="mb-6 text-sm text-muted">
                       Connect your YouTube channel and every new video turns into shorts automatically.
                       Sign in to set it up.
                     </p>
@@ -2365,14 +2379,14 @@ function App() {
           {/* View: Dashboard (Idle) */}
           {activeTab === 'dashboard' && status === 'idle' && (
             <div className="h-full overflow-y-auto custom-scrollbar animate-fade">
-              <div className="min-h-full flex flex-col items-center justify-center px-4 py-5 sm:p-6">
+              <div className="flex flex-col items-center justify-center min-h-full px-4 py-5 sm:p-6">
               {/* On a phone the hero used to fill the fold on its own and push
                   the uploader — the whole point of the screen — below it. The
                   eyebrow, the display size and the gaps all shrink first. */}
-              <div className="max-w-2xl w-full text-center space-y-5 sm:space-y-8">
+              <div className="w-full max-w-2xl space-y-5 text-center sm:space-y-8">
                 <div className="space-y-2.5 sm:space-y-4">
-                  <p className="eyebrow hidden sm:block">02 · CREATE CLIPS</p>
-                  <h1 className="font-display text-3xl sm:text-4xl md:text-5xl text-ink">
+                  <p className="hidden eyebrow sm:block">02 · CREATE CLIPS</p>
+                  <h1 className="text-3xl font-display sm:text-4xl md:text-5xl text-ink">
                     Make clips from a long video
                   </h1>
                   <p className="text-muted text-[15px] sm:text-lg leading-snug sm:leading-normal max-w-sm sm:max-w-none mx-auto">
@@ -2386,7 +2400,7 @@ function App() {
                     <a
                       href={billingEnabled ? '#/account' : '#app'}
                       onClick={(e) => { if (!billingEnabled) { e.preventDefault(); goToTab('settings'); } }}
-                      className="text-ink2 underline underline-offset-2 hover:text-brass transition-colors"
+                      className="underline transition-colors text-ink2 underline-offset-2 hover:text-brass"
                     >
                       connect Claude, ChatGPT or n8n →
                     </a>
@@ -2397,7 +2411,7 @@ function App() {
                 <MediaInput onProcess={handleProcess} isProcessing={status === 'processing'} />
                 <LiveMonitor />
 
-                <div className="flex flex-wrap items-center justify-center gap-4 sm:gap-8 text-muted text-xs sm:text-sm">
+                <div className="flex flex-wrap items-center justify-center gap-4 text-xs sm:gap-8 text-muted sm:text-sm">
                   <span className="flex items-center gap-2"><Youtube size={16} /> YouTube</span>
                   <span className="flex items-center gap-2"><Instagram size={16} /> Instagram</span>
                   <span className="flex items-center gap-2"><TikTokIcon size={16} /> TikTok</span>
@@ -2409,12 +2423,12 @@ function App() {
 
           {/* View: Processing / Results (Split View) */}
           {activeTab === 'dashboard' && (status === 'processing' || status === 'complete' || status === 'error' || status === 'cancelled') && (
-            <div className="h-full flex flex-col md:flex-row gap-3 md:gap-4 p-3 md:p-4 overflow-y-auto md:overflow-y-hidden custom-scrollbar animate-fade">
+            <div className="flex flex-col h-full gap-3 p-3 overflow-y-auto md:flex-row md:gap-4 md:p-4 md:overflow-y-hidden custom-scrollbar animate-fade">
 
               {/* Left Panel: Preview & Status */}
               <div className={`${status === 'complete' ? 'w-full md:w-[30%] lg:w-[25%]' : 'w-full md:w-[55%] lg:w-[60%]'} md:h-full flex flex-col shrink-0 md:shrink card p-3.5 sm:p-6 md:overflow-y-auto custom-scrollbar transition-all duration-700 ease-in-out`}>
-                <div className="mb-4 sm:mb-6 flex items-center justify-between gap-2">
-                  <h2 className="text-sm font-medium text-ink lowercase flex items-center gap-2">
+                <div className="flex items-center justify-between gap-2 mb-4 sm:mb-6">
+                  <h2 className="flex items-center gap-2 text-sm font-medium lowercase text-ink">
                     <Activity className={`text-brass ${status === 'processing' ? 'animate-pulse' : ''}`} size={18} />
                     Live Analysis
                   </h2>
@@ -2432,17 +2446,17 @@ function App() {
                 {status === 'processing' && partialJob && !partialJob.chosen && plan === 'free' && isManaged && (
                   <button
                     onClick={() => openUpsell({ source: 'partial_processing', partialJob })}
-                    className="mb-4 w-full text-left rounded-card border border-brass/40 bg-brass/5 px-4 py-3 text-sm hover:border-brass transition-colors"
+                    className="w-full px-4 py-3 mb-4 text-sm text-left transition-colors border rounded-card border-brass/40 bg-brass/5 hover:border-brass"
                   >
                     <span className="text-ink">Clipping the first {partialJob.processed_minutes} of {partialJob.total_minutes} minutes with your free minutes.</span>{' '}
-                    <span className="text-brass font-medium">Clip the whole video →</span>
+                    <span className="font-medium text-brass">Clip the whole video →</span>
                   </button>
                 )}
 
                 {/* Waiting in line: say where and for how long, and that paid
                     plans go first (they do: plan priority in the job queue). */}
                 {status === 'processing' && queueInfo && (
-                  <div className="mb-4 rounded-card border border-brass/40 bg-brass/5 px-4 py-3 text-sm">
+                  <div className="px-4 py-3 mb-4 text-sm border rounded-card border-brass/40 bg-brass/5">
                     <p className="text-ink">
                       {queueInfo.ahead === 0
                         ? 'You are next in line. Starting in a moment…'
@@ -2463,7 +2477,7 @@ function App() {
                         </p>
                         <button
                           onClick={() => { track('QueueUpsellClick', { props: { position: String(queueInfo.position), slow: '1' } }); if (isManaged) openUpsell({ source: 'queue' }); else setShowPlanChoice(true); }}
-                          className="btn-primary mt-3"
+                          className="mt-3 btn-primary"
                         >
                           Skip the line with a plan
                         </button>
@@ -2498,15 +2512,15 @@ function App() {
                 {/* Current stage and its live elapsed time keep long operations
                     legible even when the detailed log is collapsed. */}
                 {status === 'processing' && (
-                  <div role="status" aria-live="polite" className="mb-3 flex items-start gap-2 text-xs text-ink2 min-w-0">
-                    <Loader2 size={14} className="animate-spin text-brass shrink-0 mt-px" />
+                  <div role="status" aria-live="polite" className="flex items-start min-w-0 gap-2 mb-3 text-xs text-ink2">
+                    <Loader2 size={14} className="mt-px animate-spin text-brass shrink-0" />
                     <span className="min-w-0 leading-snug break-words">
                       <span className="block text-ink">
                         {pipeline?.label || 'Starting processing'}
                       </span>
                       <span className="block text-muted">
                         {pipeline
-                          ? `This stage: ${formatElapsed(pipeline.elapsedSeconds)}`
+                          ? `This stage: ${formatElapsed(pipeline.elapsedSeconds)}${pipeline.percent != null ? ` · ${pipeline.percent}%` : ''}`
                           : 'Waiting for the first stage update…'}
                       </span>
                     </span>
@@ -2536,12 +2550,12 @@ function App() {
                     aria-expanded={logsVisible}
                     className="w-full px-3.5 sm:px-4 py-2.5 border-b border-rule flex items-center justify-between gap-2 bg-paper2 shrink-0 text-left"
                   >
-                    <span className="readout flex items-center gap-2">
+                    <span className="flex items-center gap-2 readout">
                       <Terminal size={12} /> System Logs
                     </span>
                     <span className="flex items-center gap-2 text-muted">
                       {!logsVisible && logs.length > 0 && (
-                        <span className="readout normal-case">{logs.length}</span>
+                        <span className="normal-case readout">{logs.length}</span>
                       )}
                       <ChevronDown size={16} className={logsVisible ? '' : 'rotate-180'} />
                     </span>
@@ -2550,7 +2564,7 @@ function App() {
                     <div className="flex-1 p-3.5 sm:p-4 overflow-y-auto font-mono text-[11px] sm:text-xs space-y-1.5 custom-scrollbar text-muted break-words">
                       {logs.map((log, i) => (
                         <div key={i} className={`flex gap-2 ${log.toLowerCase().includes('error') ? 'text-danger' : 'text-muted'}`}>
-                          <span className="text-muted opacity-50 shrink-0 hidden sm:inline tabular-nums">
+                          <span className="hidden opacity-50 text-muted shrink-0 sm:inline tabular-nums">
                             {logTimes[i] ? new Date(logTimes[i] * 1000).toLocaleTimeString() : ''}
                           </span>
                           <span className="min-w-0 break-words">{log}</span>
@@ -2569,8 +2583,8 @@ function App() {
                 {/* Title + counters on one row, the two actions on their own row
                     below. Wrapping them all together dropped a lone half-width
                     "schedule week" pill under the title on a phone. */}
-                <div className="mb-4 sm:mb-6 shrink-0 space-y-3">
-                  <h2 className="font-display lowercase text-lg sm:text-xl text-ink flex flex-wrap items-center gap-2">
+                <div className="mb-4 space-y-3 sm:mb-6 shrink-0">
+                  <h2 className="flex flex-wrap items-center gap-2 text-lg lowercase font-display sm:text-xl text-ink">
                     <span className="mr-auto">Generated Shorts</span>
                     {clipsMaking ? (
                       <span className="readout bg-paper3 px-2.5 py-1 rounded-full text-brass">
@@ -2589,22 +2603,22 @@ function App() {
                   </h2>
                   {clipsMaking && (
                     <div
-                      className="h-1 rounded-full bg-paper3 overflow-hidden"
+                      className="h-1 overflow-hidden rounded-full bg-paper3"
                       role="progressbar" aria-valuemin={0} aria-valuemax={progress.total} aria-valuenow={progress.ready}
                       aria-label="Clips ready"
                     >
                       <div
-                        className="h-full bg-brass transition-all duration-500"
+                        className="h-full transition-all duration-500 bg-brass"
                         style={{ width: `${Math.min(95, (progress.ready / progress.total) * 100)}%` }}
                       />
                     </div>
                   )}
                   {results?.clips?.length > 0 && status === 'complete' && (
-                    <div className="flex flex-col sm:flex-row sm:justify-end items-stretch sm:items-center gap-2">
+                    <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:justify-end sm:items-center">
                       <button
                         onClick={handleDownloadAll}
                         disabled={downloadingAll}
-                        className="btn-ghost px-3 py-2 text-xs"
+                        className="px-3 py-2 text-xs btn-ghost"
                         title="Download all clips as a ZIP"
                       >
                         {downloadingAll
@@ -2614,7 +2628,7 @@ function App() {
                       {results.clips.length > 1 && (
                         <button
                           onClick={() => setShowScheduleWeek(true)}
-                          className="btn-primary px-4 py-2 text-xs"
+                          className="px-4 py-2 text-xs btn-primary"
                         >
                           <Calendar size={14} />
                           schedule week
@@ -2634,7 +2648,7 @@ function App() {
                         className="w-full text-left px-3 py-2.5 rounded-input bg-paper3 border border-brass/40 hover:border-brass text-sm transition-colors"
                       >
                         <span className="text-ink">These clips come from the first {partialJob.processed_minutes} of {partialJob.total_minutes} minutes.</span>{' '}
-                        <span className="text-brass font-medium">Clip the whole video →</span>
+                        <span className="font-medium text-brass">Clip the whole video →</span>
                       </button>
                     )}
                     {/* Peak-moment upsell: they just SAW their clips — sell while
@@ -2646,7 +2660,7 @@ function App() {
                       >
                         <span className="text-ink">Your first video is on us: we clipped all of it.</span>{' '}
                         <span className="text-muted">That used this month's free minutes.</span>{' '}
-                        <span className="text-brass font-medium">Keep clipping →</span>
+                        <span className="font-medium text-brass">Keep clipping →</span>
                       </button>
                     )}
                     {plan === 'free' && (!partialJob || partialJob.chosen) && !firstVideoJob && (
@@ -2664,14 +2678,14 @@ function App() {
                             ? `Plans get every clip, up to ${MAX_CLIPS_PER_VIDEO} per video, and these lose the watermark on the spot.`
                             : 'Upgrade and these exact clips lose the watermark on the spot, and stay for good.'}
                         </span>{' '}
-                        <span className="text-brass font-medium">
+                        <span className="font-medium text-brass">
                           {results?.clips?.length <= FREE_CLIPS_QUIET ? 'Get every clip →' : 'Remove the watermark →'}
                         </span>
                       </button>
                     )}
                     {showAutopilotNudge && (
                       <div className="w-full flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 px-3 py-2.5 rounded-input bg-paper3 border border-rule text-sm">
-                        <div className="flex items-start gap-3 flex-1 min-w-0">
+                        <div className="flex items-start flex-1 min-w-0 gap-3">
                           <Rocket size={16} className="text-brass shrink-0 mt-0.5" />
                           <div className="min-w-0 leading-relaxed">
                             <span className="text-ink">Want this for every new video, without coming back?</span>{' '}
@@ -2683,7 +2697,7 @@ function App() {
                           <button
                             onClick={() => dismissAutopilotNudge('AutopilotNudgeDismissed')}
                             aria-label="dismiss"
-                            className="sm:hidden shrink-0 -m-1 p-1 text-muted hover:text-ink"
+                            className="p-1 -m-1 sm:hidden shrink-0 text-muted hover:text-ink"
                           >
                             <X size={16} />
                           </button>
@@ -2697,7 +2711,7 @@ function App() {
                         <button
                           onClick={() => dismissAutopilotNudge('AutopilotNudgeDismissed')}
                           aria-label="dismiss"
-                          className="hidden sm:block shrink-0 p-1 text-muted hover:text-ink"
+                          className="hidden p-1 sm:block shrink-0 text-muted hover:text-ink"
                         >
                           <X size={14} />
                         </button>
@@ -2708,7 +2722,7 @@ function App() {
                         network is linked or the user dismisses it. */}
                     {showSocialNudge && (
                       <div className="w-full flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 px-3 py-2.5 rounded-input bg-paper3 border border-rule text-sm">
-                        <div className="flex items-start gap-3 flex-1 min-w-0">
+                        <div className="flex items-start flex-1 min-w-0 gap-3">
                           <div className="min-w-0 leading-relaxed">
                             <span className="text-ink">Publish these clips straight from here.</span>{' '}
                             <span className="text-muted">Connect your YouTube, TikTok or Instagram once — after that every clip is one click from posted.</span>
@@ -2722,7 +2736,7 @@ function App() {
                               try { localStorage.setItem('os_social_nudge_dismissed', '1'); } catch (_) { /* ignore */ }
                             }}
                             aria-label="dismiss"
-                            className="sm:hidden shrink-0 -m-1 p-1 text-muted hover:text-ink"
+                            className="p-1 -m-1 sm:hidden shrink-0 text-muted hover:text-ink"
                           >
                             <X size={16} />
                           </button>
@@ -2740,7 +2754,7 @@ function App() {
                             try { localStorage.setItem('os_social_nudge_dismissed', '1'); } catch (_) { /* ignore */ }
                           }}
                           aria-label="dismiss"
-                          className="hidden sm:block shrink-0 p-1 text-muted hover:text-ink"
+                          className="hidden p-1 sm:block shrink-0 text-muted hover:text-ink"
                         >
                           <X size={14} />
                         </button>
@@ -2757,7 +2771,7 @@ function App() {
                   </div>
                 )}
 
-                <div className="flex-1 overflow-y-auto custom-scrollbar p-1">
+                <div className="flex-1 p-1 overflow-y-auto custom-scrollbar">
                   {results && results.clips && results.clips.length > 0 ? (
                     <>
                     {status === 'complete' && clipReviewError && (
@@ -2802,7 +2816,7 @@ function App() {
                       ))}
                     </div>
                     ) : (
-                      <div className="card p-8 text-center text-sm text-muted">No rendered clips are available.</div>
+                      <div className="p-8 text-sm text-center card text-muted">No rendered clips are available.</div>
                     )}
                     </>
                   ) : (
@@ -2846,13 +2860,13 @@ function App() {
           <div className="flex gap-3">
             <button
               onClick={() => setShowKeyModal(false)}
-              className="btn-ghost flex-1 px-4 py-2 text-sm"
+              className="flex-1 px-4 py-2 text-sm btn-ghost"
             >
               Cancel
             </button>
             <button
               onClick={() => { setShowKeyModal(false); goToTab('settings'); }}
-              className="btn-primary flex-1 px-4 py-2 text-sm"
+              className="flex-1 px-4 py-2 text-sm btn-primary"
             >
               Go to Settings
             </button>
@@ -2866,14 +2880,14 @@ function App() {
 
           {/* Gemini block */}
           <div className={`rounded-input p-4 space-y-2 border ${!apiKey ? 'border-rule2' : 'border-rule opacity-70'}`}>
-            <p className="text-xs font-medium text-ink flex items-center gap-2">
+            <p className="flex items-center gap-2 text-xs font-medium text-ink">
               {apiKey ? <Check size={12} className="text-ok" /> : <AlertTriangle size={12} className="text-warn" />}
               Gemini API Key {apiKey && <span className="text-ok">— set</span>}
             </p>
             {!apiKey && (
               <>
-                <ol className="text-xs text-muted space-y-1 list-decimal list-inside">
-                  <li>Go to <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer" className="text-brass underline">aistudio.google.com/app/apikey</a></li>
+                <ol className="space-y-1 text-xs list-decimal list-inside text-muted">
+                  <li>Go to <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer" className="underline text-brass">aistudio.google.com/app/apikey</a></li>
                   <li>Sign in with your Google account</li>
                   <li>Click "Create API Key"</li>
                   <li>Copy the key and paste it below</li>
@@ -2894,7 +2908,7 @@ function App() {
 
           {/* Upload-Post block */}
           <div className={`rounded-input p-4 space-y-2 border ${!uploadPostKey ? 'border-rule2' : 'border-rule opacity-70'}`}>
-            <p className="text-xs font-medium text-ink flex items-center gap-2">
+            <p className="flex items-center gap-2 text-xs font-medium text-ink">
               {uploadPostKey ? <Check size={12} className="text-ok" /> : <AlertTriangle size={12} className="text-warn" />}
               Upload-Post API Key {uploadPostKey && <span className="text-ok">— set</span>}
             </p>
@@ -2903,10 +2917,10 @@ function App() {
                 <p className="text-xs text-muted">
                   Required to publish your clips to TikTok, Instagram Reels, and YouTube Shorts. Free tier available, no credit card needed.
                 </p>
-                <ol className="text-xs text-muted space-y-1 list-decimal list-inside">
-                  <li>Register at <a href="https://app.upload-post.com/login" target="_blank" rel="noopener noreferrer" className="text-brass underline">app.upload-post.com</a></li>
+                <ol className="space-y-1 text-xs list-decimal list-inside text-muted">
+                  <li>Register at <a href="https://app.upload-post.com/login" target="_blank" rel="noopener noreferrer" className="underline text-brass">app.upload-post.com</a></li>
                   <li>Connect your TikTok, Instagram, or YouTube accounts</li>
-                  <li>Go to <a href="https://app.upload-post.com/api-keys" target="_blank" rel="noopener noreferrer" className="text-brass underline">API Keys</a> and generate one</li>
+                  <li>Go to <a href="https://app.upload-post.com/api-keys" target="_blank" rel="noopener noreferrer" className="underline text-brass">API Keys</a> and generate one</li>
                   <li>Paste it below</li>
                 </ol>
                 <input
@@ -2940,7 +2954,7 @@ function App() {
         <Modal isOpen={true} onClose={() => setQualityGate(null)} size="md" eyebrow="HEADS UP" title="low source quality">
           <div className="space-y-4">
             <p className="text-sm text-ink2">
-              YouTube only offers <span className="text-brass font-semibold">{qualityGate.info.max_height}p</span> for this video
+              YouTube only offers <span className="font-semibold text-brass">{qualityGate.info.max_height}p</span> for this video
               (below the {qualityGate.info.min_height}p we recommend). Processing anyway will produce lower-quality clips.
             </p>
             {qualityGate.info.cookies_invalid && (
@@ -2948,7 +2962,7 @@ function App() {
                 Your YouTube cookies look expired — refreshing them (export again from an incognito window) often unlocks HD.
               </p>
             )}
-            <div className="flex gap-2 justify-end pt-2">
+            <div className="flex justify-end gap-2 pt-2">
               <button onClick={() => setQualityGate(null)} className="btn-ghost">cancel</button>
               <button
                 onClick={() => { const d = qualityGate.data; setQualityGate(null); handleProcess(d, true); }}

@@ -7,7 +7,7 @@ import { ArrowLeft, FileText, Shield, Landmark, Flag, RotateCcw } from 'lucide-r
 // links, so the SPA route (#legal) and the crawlable pages never drift: the
 // full text lives in exactly one place.
 const LAST_UPDATED = '2026-09-04';
-const SUPPORT_EMAIL = 'info@openshorts.app';
+const SUPPORT_EMAIL = 'iftekherakash6@gmail.com';
 
 const DOCS = [
     {
@@ -54,7 +54,7 @@ export default function Legal() {
 
     return (
         <div className="min-h-screen bg-paper text-ink2">
-            <header className="border-b border-rule sticky top-0 bg-paper z-10">
+            <header className="sticky top-0 z-10 border-b border-rule bg-paper">
                 <div className="max-w-[65ch] mx-auto px-6 py-3 flex items-center">
                     <button onClick={handleBack} className="btn-quiet">
                         <ArrowLeft size={16} /> Back
@@ -63,12 +63,12 @@ export default function Legal() {
             </header>
 
             <main className="max-w-[65ch] mx-auto px-6 py-12">
-                <h1 className="font-display lowercase text-3xl md:text-4xl text-ink mb-3">Terms & Privacy</h1>
-                <p className="readout mb-10">Last updated: {LAST_UPDATED}</p>
+                <h1 className="mb-3 text-3xl lowercase font-display md:text-4xl text-ink">Terms & Privacy</h1>
+                <p className="mb-10 readout">Last updated: {LAST_UPDATED}</p>
 
-                <div className="text-ink2 leading-relaxed space-y-3 text-sm mb-10">
+                <div className="mb-10 space-y-3 text-sm leading-relaxed text-ink2">
                     <p>The short version:</p>
-                    <ul className="list-disc pl-6 space-y-2">
+                    <ul className="pl-6 space-y-2 list-disc">
                         <li><strong className="text-ink">Your videos and clips are yours.</strong> We never use your content to train AI models.</li>
                         <li><strong className="text-ink">You must have the rights</strong> to every video you upload or link, and you are the publisher of what you post.</li>
                         <li><strong className="text-ink">No advertising trackers.</strong> Audience measurement is first-party and stays off until you accept it; free-plan clips are deleted after 7 days.</li>
@@ -80,18 +80,18 @@ export default function Legal() {
                     </p>
                 </div>
 
-                <div className="space-y-3 mb-12">
+                <div className="mb-12 space-y-3">
                     {DOCS.map(({ icon: Icon, title, desc, href, es }) => (
                         <a
                             key={href}
                             href={href}
-                            className="flex items-start gap-4 p-4 border border-rule rounded-card hover:border-brass transition-colors"
+                            className="flex items-start gap-4 p-4 transition-colors border border-rule rounded-card hover:border-brass"
                         >
                             <Icon size={18} className="text-brass shrink-0 mt-0.5" />
                             <span>
-                                <span className="block text-ink font-medium">{title}</span>
-                                <span className="block text-sm text-muted mt-1">{desc}</span>
-                                <span className="block text-xs text-muted mt-1 underline underline-offset-2">
+                                <span className="block font-medium text-ink">{title}</span>
+                                <span className="block mt-1 text-sm text-muted">{desc}</span>
+                                <span className="block mt-1 text-xs underline text-muted underline-offset-2">
                                     también en español: {es}
                                 </span>
                             </span>
@@ -102,7 +102,7 @@ export default function Legal() {
                 <p className="text-sm text-muted">
                     openshorts.app is operated by TONVI TECH SL (CIF B-19780394), Calle Puerta del Mar 18,
                     29005 Málaga, Spain. Questions:{' '}
-                    <a className="underline underline-offset-2 hover:text-brass transition-colors" href={`mailto:${SUPPORT_EMAIL}`}>
+                    <a className="underline transition-colors underline-offset-2 hover:text-brass" href={`mailto:${SUPPORT_EMAIL}`}>
                         {SUPPORT_EMAIL}
                     </a>
                     . Self-hosted instances are operated by their administrators under the MIT License; these

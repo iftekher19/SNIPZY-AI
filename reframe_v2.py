@@ -29,6 +29,8 @@ import punch_in
 import screencast_layout
 import layout_ranges
 import split_layout
+import streamer_compose
+import streamer_layout
 from ffmpeg_utils import (video_encode_args, blurred_backdrop, escape_filter_value,
                           QUALITY_FAST, METADATA_SCRUB)
 
@@ -129,6 +131,17 @@ def concat_list_content(segment_paths):
 # GENERAL_CONTENT_HEIGHT_RATIO=0.32 restores the old full-width behaviour.
 GENERAL_CONTENT_HEIGHT_RATIO = float(
     os.environ.get("GENERAL_CONTENT_HEIGHT_RATIO", "0.42"))
+
+# How much of the frame height a CLOSE_UP scene's picture fills.
+#
+# A close-up (main.close_up_face: the face is already wider than the 9:16
+# window) cannot be cropped at all, so it keeps its full composition over the
+# blurred bed — but at GENERAL's 0.42 the bed takes 58% of a phone screen and,
+# on a face that close, the bed is a giant blurred chin and scalp. 0.58 keeps
+# most of the width (about 95% of a 16:9 source) and leaves 42% for the blurred
+# filler, which now reads as a band rather than as a second face.
+CLOSE_UP_CONTENT_HEIGHT_RATIO = float(
+    os.environ.get("CLOSE_UP_CONTENT_HEIGHT_RATIO", "0.58"))
 
 
 def full_width_content_height(orig_w, orig_h, out_w):
@@ -272,7 +285,8 @@ def apply_crop_overrides(xs, strategies, scene_boundaries, overrides,
 
 
 # Layouts whose crop is fixed for the whole scene: no camera trajectory.
-_STATIC_LAYOUTS = ('GENERAL', 'SPLIT', 'SCREENCAST', 'WIDE', 'INSET', 'ALTERNATE')
+_STATIC_LAYOUTS = ('GENERAL', 'CLOSE_UP', 'SPLIT', 'SCREENCAST', 'WIDE',
+                   'INSET', 'ALTERNATE', 'STREAMER')
 
 # Decode only the frames the trajectory runs a detector on (see
 # _detection_frames). SPARSE_TRAJECTORY=0 pipes every frame again.
@@ -639,6 +653,57 @@ def encode_scenes(input_video, specs, orig_w, orig_h, out_w, out_h, fps,
     ])
 
 
+def streamer_plan_for(input_video, orig_w, orig_h, out_w, out_h, config=None):
+    """The facecam/gameplay composition for this source, or None to skip it.
+
+    Only when the JOB asked for it (``STREAMER_LAYOUT_MODE=1``). The detection
+    is computed once per source by main.py and cached in a JSON file, so every
+    clip of the job reads the same geometry instead of sampling the video again.
+
+    None is returned - and the clip renders through the normal layouts - when
+    the layout could not be found with confidence and the mode is 'auto'. That
+    is the task's rule for low confidence: a wrong streamer crop is worse than
+    the framing the pipeline already produces, and the dashboard's manual mode
+    is how the user overrides it.
+    """
+    config = config or streamer_compose.job_config()
+    if not config.get("enabled"):
+        return None
+
+    detection = None
+    layout_file = config.get("layout_file")
+    if layout_file:
+        detection = streamer_layout.load(layout_file)
+    if detection is None:
+        detection = streamer_layout.detect(input_video)
+        if layout_file:
+            try:
+                streamer_layout.save(detection, layout_file)
+            except OSError:
+                pass
+
+    if (config.get("composition") in (None, "auto")
+            and config.get("facecam") is None
+            and not streamer_layout.usable_for_auto(detection)):
+        print(f"   ⚠️ Streamer layout not applied "
+              f"({detection.get('layout')}: {detection.get('reason') or 'low confidence'}) "
+              f"— framing normally")
+        return None
+    try:
+        plan = streamer_compose.plan(
+            detection, orig_w, orig_h, out_w, out_h,
+            mode=config.get("composition") or "auto",
+            facecam=config.get("facecam"), content=config.get("content"),
+            cam_ratio=config.get("cam_ratio"))
+    except streamer_compose.DetectionUnusable as e:
+        print(f"   ⚠️ Streamer layout not applied ({e}) — framing normally")
+        return None
+    print(f"   🎮 Streamer layout: {plan['label']} "
+          f"(detected {detection.get('layout')}, "
+          f"confidence {float(detection.get('confidence') or 0):.2f})")
+    return plan
+
+
 def render(input_video, final_output_video, aspect_ratio, content_ranges=None,
            force_strategy=None, crop_overrides=None, watermark=False):
     """Full v2 reframe of one clip. Raises on failure (caller falls back).
@@ -687,7 +752,14 @@ def render(input_video, final_output_video, aspect_ratio, content_ranges=None,
     # whole frame into the middle of a blurred copy of itself. Skip the
     # classifier and every layout upgrade instead of trying to survive them.
     passthrough = source_already_fits(orig_w, orig_h, aspect_ratio)
-    if force_strategy:
+    # Streamer layout mode (opt-in per job): one composition for every scene,
+    # overriding the classifier and the automatic layout upgrades. A failed
+    # detection returns None and nothing below changes.
+    streamer = streamer_plan_for(input_video, orig_w, orig_h, out_w, out_h)
+    if streamer:
+        strategies = ['STREAMER'] * len(scenes)
+        content_ranges = []
+    elif force_strategy:
         strategies = [force_strategy] * len(scenes)
         content_ranges = []  # no screencast/inset upgrades over an explicit choice
         print(f"   🎯 Framing override: every scene -> {force_strategy}")
@@ -708,8 +780,8 @@ def render(input_video, final_output_video, aspect_ratio, content_ranges=None,
     # that begin past the last decoded frame, and those get dropped).
     splits = {}
     split_scene_of = {}
-    detected_splits = {} if passthrough else split_layout.detect_split_scenes(
-        input_video, scenes, strategies)
+    detected_splits = ({} if passthrough or streamer else
+                       split_layout.detect_split_scenes(input_video, scenes, strategies))
     for scene_idx, centres in detected_splits.items():
         strategies[scene_idx] = 'SPLIT'
         start_f = scene_boundaries[scene_idx][0]
@@ -868,7 +940,9 @@ def render(input_video, final_output_video, aspect_ratio, content_ranges=None,
             dur = (end_f - start_f) / fps
             boxes = None
 
-            if strategy == 'INSET':
+            if strategy == 'STREAMER':
+                graph = streamer_compose.filtergraph(streamer)
+            elif strategy == 'INSET':
                 graph = camera_inset.inset_filtergraph(
                     orig_w, orig_h, out_w, out_h, insets.get(start_f, inset))
             elif strategy == 'SCREENCAST':
@@ -888,6 +962,10 @@ def render(input_video, final_output_video, aspect_ratio, content_ranges=None,
                 left, right = splits[start_f]
                 graph = split_layout.split_filtergraph(
                     orig_w, orig_h, out_w, out_h, left, right)
+            elif strategy == 'CLOSE_UP':
+                graph = general_filtergraph(
+                    out_w, out_h, int(out_h * CLOSE_UP_CONTENT_HEIGHT_RATIO),
+                    orig_w=orig_w, orig_h=orig_h)
             elif strategy == 'GENERAL':
                 graph = general_filtergraph(out_w, out_h,
                                             orig_w=orig_w, orig_h=orig_h)

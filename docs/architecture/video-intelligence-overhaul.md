@@ -53,7 +53,7 @@ the existing backend, jobs, media, database, and Docker volumes remain in place.
   stops the local child or revokes a remote claim and retains ready clips.
 - [~] Phase 4: upload size is configurable with `MAX_FILE_SIZE_MB`; existing
   chunked/streamed upload and upload/output age and size retention caps remain
-  in force. The default remains 2048 MB. Local worker attempts now direct
+  in force. The default is 10240 MB (10 GB). Local worker attempts now direct
   Python/library temp files to unique private directories under each job and
   remove only that attempt directory after the child exits. Scratch use is
   checked after audio/proxy preparation, transcription, scene analysis, and

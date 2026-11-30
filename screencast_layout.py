@@ -182,7 +182,11 @@ def detect_faces_full_res(frame):
         b = detection.location_data.relative_bounding_box
         box = [int(b.xmin * w), int(b.ymin * h),
                int(b.width * w), int(b.height * h)]
-        out.append({'box': box, 'score': box[2] * box[3]})
+        # Preserve detector probability separately from box area. Existing
+        # callers rank faces by area; the streamer-region verifier uses the
+        # model confidence as one signal in its manual-review decision.
+        out.append({'box': box, 'score': box[2] * box[3],
+                    'confidence': float(detection.score[0])})
     return out
 
 

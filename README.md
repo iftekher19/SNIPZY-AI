@@ -100,8 +100,10 @@ Add OpenShorts to Claude or ChatGPT with one URL and ask for clips in plain lang
 - **Viral Moment Detection**: local transcript, speech and scene signals select clips without credentials; optional Gemini 3.1 Flash-Lite or a local LLM can improve or rerank candidates
 - **Runs fully local if you want**: clip generation works without an AI provider key; point `LLM_BASE_URL` at Ollama, LM Studio, vLLM or any OpenAI-compatible server for local-LLM reranking (see [Run without a Google key](#6-run-without-a-google-key-local-llm-optional))
 - **Smart 9:16 Reframing**: per scene: TRACK (MediaPipe + YOLOv8 face tracking), GENERAL (blurred background), SPLIT (two speakers stacked, captions on the seam) and SCREENCAST (screen over presenter); the layout is picked per video by Gemini or forced from the dashboard
+- **Streamer Layout Mode (optional)**: detects a streamer's facecam band and the gameplay area from sampled frames and composes them as independent facecam and gameplay panels in a 1080x1920 vertical video, with a preview and manual crop; off by default and only applied to jobs that ask for it (see [streamer-layout.md](docs/architecture/streamer-layout.md))
 - **Captions**: faster-whisper (or Parakeet on GPU) with word-level timestamps, several caption styles, burned into the clip
 - **Clip editor**: word-level cuts, extra segments, framing changes and fast re-renders
+- **Per-clip metadata, preview only**: after rendering, each clip gets its own SEO/AEO/GEO package from its own slice of the transcript: a YouTube Shorts title and description, TikTok and Instagram captions, per-platform hashtags, primary keywords, an AEO summary and GEO entities/topics. Shown and editable next to every clip, copied with one click; it never posts anything by itself (see [clip-metadata.md](docs/architecture/clip-metadata.md))
 - **Hook overlays**: an opening line written from what is said in the clip, editable in text, style, font and position
 - **AI Voice Dubbing**: ElevenLabs, 30+ languages with voice cloning (bring your own ElevenLabs key, on the Cloud too)
 - **AI Video Effects**: Gemini-generated FFmpeg filters
@@ -470,7 +472,7 @@ lives in [`examples/n8n/`](examples/n8n/).
 - **Auto-Cleanup**: Old jobs are purged automatically (24h by default when self-hosted, `JOB_RETENTION_SECONDS`)
 - **Encrypted Keys**: API keys encrypted client-side, never stored server-side
 - **Upload Validation**: Image uploads validated for format and minimum size
-- **File Limits**: upload size protection; configure `MAX_FILE_SIZE_MB` (default 2048 MB)
+- **File Limits**: upload size protection; configure `MAX_FILE_SIZE_MB` (default 10240 MB, i.e. 10 GB)
 
 ---
 

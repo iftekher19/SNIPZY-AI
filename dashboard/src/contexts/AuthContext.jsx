@@ -226,6 +226,8 @@ export function AuthProvider({ children }) {
     localLlm: config.localLlm || null,
     googleAuthEnabled: config.googleAuthEnabled,
     jobRetentionSeconds: config.jobRetentionSeconds || null,
+    // Self-host only: the dashboard opens on its password page (app_lock.py).
+    appLockEnabled: !!config.appLockEnabled,
     loading,
     signingIn,
     user: me?.user || null,

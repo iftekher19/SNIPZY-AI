@@ -29,6 +29,26 @@ def test_pipeline_state_records_stages_and_partial_clips(tmp_path):
     assert loaded == state
 
 
+def test_stage_progress_is_recorded_and_clamped(tmp_path):
+    job_state.initialize(str(tmp_path), "job-progress")
+    job_state.stage_event(str(tmp_path), {
+        "stage": "youtube_download", "at": "2026-01-01T00:00:00Z"})
+
+    state = job_state.progress(str(tmp_path), "youtube_download", 42)
+    assert state["progress"] == {**state["progress"],
+                                 "stage": "youtube_download", "percent": 42}
+    # The stage itself is untouched: only the reading is added.
+    assert state["stage"] == "youtube_download"
+
+    assert job_state.progress(str(tmp_path), "youtube_download", 420)[
+        "progress"]["percent"] == 100
+    assert job_state.progress(str(tmp_path), "youtube_download", -5)[
+        "progress"]["percent"] == 0
+    # A reading that is not a number keeps the last good one.
+    assert job_state.progress(str(tmp_path), "youtube_download", None)[
+        "progress"]["percent"] == 0
+
+
 def test_pipeline_state_bounds_event_history(tmp_path):
     job_state.initialize(str(tmp_path), "job-2")
     for index in range(job_state._MAX_EVENTS + 20):

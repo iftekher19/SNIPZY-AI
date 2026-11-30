@@ -51,6 +51,7 @@ def _job(root, job_id, logs):
     (d / ".transcript_checkpoint.json").write_text("{}")
     (d / "My_Video_metadata.json").write_text("{}")
     (d / "My_Video_clip_1.mp4").write_bytes(b"half")
+    (d / "autosubs_123.ass").write_text("[Script Info]")
     job = {"status": "queued", "logs": list(logs), "cmd": ["x"], "env": {},
            "output_dir": str(d), "user_id": "u", "reservation_id": "r"}
     app_module.jobs[job_id] = job
@@ -111,8 +112,11 @@ class TestWrapper:
         assert calls["settled"] == []                         # reservation kept
         assert (d / app_module._RESUME_FILE).exists()         # still resumable
         assert (d / "My_Video.mp4").exists() and (d / ".transcript_checkpoint.json").exists()
-        assert not (d / "My_Video_clip_1.mp4").exists()
-        assert not (d / "My_Video_metadata.json").exists()
+        # Clips and metadata survive the retry: main.py reuses a clip whose cut
+        # did not change, so re-rendering it would be pure lost time.
+        assert (d / "My_Video_clip_1.mp4").exists()
+        assert (d / "My_Video_metadata.json").exists()
+        assert not (d / "autosubs_123.ass").exists()
         assert sem._value == 1                                # slot released
 
     def test_second_failure_is_final(self, env, monkeypatch):

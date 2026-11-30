@@ -19,9 +19,30 @@ services:
       WHISPER_MODEL: small
       WHISPER_BEAM_SIZE: "2"
       ASR_GPU_CONCURRENCY: "1"
+      # This host is one 4 GB card and four cores. Two jobs at once made the
+      # transcription 2x slower than the card can do (1.38x realtime against
+      # 2.66x measured alone) and one 4K download starved it completely.
+      MAX_CONCURRENT_JOBS: "1"
+      # One clip render at a time: measured on THIS host (28-nov-2026, same
+      # 12-min source) two workers made each render 60-100 s instead of 30-40 s
+      # on the four cores and the whole job 22% slower per clip. The renders
+      # are CPU-bound (reframe filters + scene analysis), not VRAM-bound.
+      CLIP_WORKERS: "1"
+      # A job that is retried or resumed in its own directory reuses the source
+      # it already downloaded; the cache also shares one download between jobs
+      # of the same video, with its transcript.
+      SOURCE_CACHE_DIR: output/.source_cache
+      SOURCE_CACHE_MAX_GB: "20"
       # Upload guard for large source files; the same value is exposed by the
       # upload config API so the browser can reject before transferring bytes.
-      MAX_FILE_SIZE_MB: ${MAX_FILE_SIZE_MB:-2048}
+      MAX_FILE_SIZE_MB: ${MAX_FILE_SIZE_MB:-10240}
+      # Start gate (app_lock.py): the dashboard asks for this username and
+      # password before it renders anything. Change them in .env — set
+      # APP_LOCK_PASSWORD to an empty value there to turn the gate off.
+      APP_LOCK_USER: ${APP_LOCK_USER:-snipzy}
+      APP_LOCK_PASSWORD: ${APP_LOCK_PASSWORD-snipzy}
+      # Sessions last this many days on a device (default 30).
+      APP_LOCK_DAYS: ${APP_LOCK_DAYS:-30}
     ports:
       - "8000:8000"
     volumes:

@@ -169,3 +169,54 @@ def test_two_candidates_render_as_separate_vertical_h264_mp4s(tmp_path, monkeypa
         assert audio["codec_name"] == "aac"
         assert float(info["format"]["duration"]) >= 1.0
         assert abs(float(video["duration"]) - float(audio["duration"])) <= 0.1
+
+
+# --- resumed/retried runs reuse what the previous attempt finished ----------
+import main  # noqa: E402  (imported here: it pulls the FFmpeg pipeline modules)
+
+
+def test_previous_served_renders_are_found_by_their_cut(tmp_path):
+    (tmp_path / "V_clip_1.mp4").write_bytes(b"clip")
+    (tmp_path / "V_metadata.json").write_text(json.dumps({
+        "output_format": "vertical",
+        "shorts": [
+            {"start": 1.0, "end": 41.0, "render_status": "completed",
+             "served_file": "V_clip_1.mp4", "thumbnail_file": "V_clip_1_ab.jpg"},
+            {"start": 50.0, "end": 90.0, "render_status": "failed"},
+            {"start": 100.0, "end": 140.0, "render_status": "completed",
+             "served_file": "../escape.mp4"},
+        ],
+    }), encoding="utf-8")
+
+    found = main._previous_served_renders(str(tmp_path), "vertical")
+
+    assert list(found) == [(1.0, 41.0)]
+    assert found[(1.0, 41.0)]["served_file"] == "V_clip_1.mp4"
+
+
+def test_previous_served_renders_ignore_another_output_format(tmp_path):
+    (tmp_path / "V_clip_1.mp4").write_bytes(b"clip")
+    (tmp_path / "V_metadata.json").write_text(json.dumps({
+        "output_format": "vertical",
+        "shorts": [{"start": 1.0, "end": 41.0, "render_status": "completed",
+                    "served_file": "V_clip_1.mp4"}],
+    }), encoding="utf-8")
+
+    assert main._previous_served_renders(str(tmp_path), "horizontal") == {}
+
+
+def test_a_job_reuses_the_source_it_already_downloaded(tmp_path, monkeypatch):
+    monkeypatch.delenv("MAX_SOURCE_MINUTES", raising=False)
+    monkeypatch.delenv("SOURCE_CAP_MINUTES", raising=False)
+    source = tmp_path / "Clip.mp4"
+    source.write_bytes(b"x" * 2048)
+    url = "https://www.youtube.com/watch?v=aaaaaaaaaaa"
+
+    main._remember_job_source(str(tmp_path), url, str(source))
+
+    assert main._job_source_already_here(str(tmp_path), url) == str(source)
+    assert main._job_source_already_here(
+        str(tmp_path), "https://www.youtube.com/watch?v=bbbbbbbbbbb") is None
+    # A metered job's local file may be the cut preview: never reused.
+    monkeypatch.setenv("SOURCE_CAP_MINUTES", "5")
+    assert main._job_source_already_here(str(tmp_path), url) is None

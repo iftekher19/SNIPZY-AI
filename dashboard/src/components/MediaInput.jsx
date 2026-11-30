@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Link2, Upload, FileVideo, X, Info, Loader2, ChevronDown } from 'lucide-react';
+import { Link2, Upload, FileVideo, X, Info, Loader2, ChevronDown, Crop } from 'lucide-react';
 import { track } from '../lib/analytics';
 import { getApiUrl } from '../config';
 import { apiFetch } from '../lib/api';
@@ -78,6 +78,17 @@ export default function MediaInput({ onProcess, isProcessing }) {
         // v2 key: the default became 'pill'; an old saved 'classic' was just the old default.
         try { return localStorage.getItem('os_auto_hook_style_v2') || 'pill'; } catch { return 'pill'; }
     });
+    // Streamer layout mode: OFF by default and never remembered — the feature
+    // is opt-in per submission, and an ordinary video must never get the
+    // facecam/gameplay treatment by accident.
+    const [streamerMode, setStreamerMode] = useState(false);
+    const [streamerComposition, setStreamerComposition] = useState('auto');
+    const [streamerRatio, setStreamerRatio] = useState(0.33);
+    const [manualFacecam, setManualFacecam] = useState({ x: 0, y: 0, width: 0.3, height: 0.3 });
+    const [manualContent, setManualContent] = useState({ x: 0.3, y: 0, width: 0.7, height: 1 });
+    const [streamerPreview, setStreamerPreview] = useState(null);
+    const [streamerBusy, setStreamerBusy] = useState(false);
+    const [streamerError, setStreamerError] = useState('');
     // Layout: 'auto' lets the AI pick per video (server default); the others
     // force one on so a podcast host who knows what they uploaded doesn't
     // depend on the detector, and 'none' keeps the plain single crop.
@@ -166,6 +177,54 @@ export default function MediaInput({ onProcess, isProcessing }) {
         }
     }, []);
 
+    // Keep the proposed webcam rectangle editable. Face coordinates alone are
+    // only a starting estimate; the user confirms both source regions before
+    // an uncertain detector result can drive the render.
+    const manualRegions = () => {
+        return { facecam: manualFacecam, content: manualContent };
+    };
+
+    const previewUrl = (() => {
+        if (!streamerPreview?.session_id) return null;
+        const params = new URLSearchParams({
+            mode: streamerComposition === 'manual' ? 'manual' : streamerComposition,
+            cam_ratio: String(streamerRatio),
+        });
+        if (streamerComposition === 'manual') {
+            const regions = manualRegions();
+            params.set('facecam', JSON.stringify(regions.facecam));
+            params.set('content', JSON.stringify(regions.content));
+        }
+        return getApiUrl(`/api/streamer/preview/${streamerPreview.session_id}?${params.toString()}`);
+    })();
+
+    const detectStreamerLayout = async () => {
+        if (!file || streamerBusy) return;
+        setStreamerBusy(true);
+        setStreamerError('');
+        try {
+            const body = new FormData();
+            body.append('file', file);
+            const res = await apiFetch('/api/streamer/detect', { method: 'POST', body });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                throw new Error(typeof data.detail === 'string' ? data.detail : 'Could not analyse this video.');
+            }
+            setStreamerPreview(data);
+            if (data.detection?.facecam) {
+                setManualFacecam(data.detection.facecam);
+                if (data.detection.main_content) setManualContent(data.detection.main_content);
+            }
+            if (data.detection && Number.isFinite(Number(data.detection?.facecam?.height))) {
+                setStreamerRatio(Math.min(0.45, Math.max(0.2, Number(data.detection.facecam.height))));
+            }
+        } catch (error) {
+            setStreamerError(error instanceof Error ? error.message : 'Could not analyse this video.');
+        } finally {
+            setStreamerBusy(false);
+        }
+    };
+
     const handleSubmit = (e) => {
         e.preventDefault();
         if (!acknowledged) return;
@@ -185,6 +244,14 @@ export default function MediaInput({ onProcess, isProcessing }) {
             layout,
             sourceStart: range ? Math.round(range.start) : null,
             sourceEnd: range ? Math.round(range.end) : null,
+            // Sent only while the mode is on, so an ordinary submission keeps
+            // the exact request it made before this feature existed.
+            ...(streamerMode ? {
+                streamerLayoutMode: true,
+                streamerComposition,
+                streamerCamRatio: streamerComposition === 'manual' ? null : streamerRatio,
+                ...(streamerComposition === 'manual' ? manualRegions() : {}),
+            } : {}),
         };
         try {
             localStorage.setItem('os_auto_hook', autoHook ? '1' : '0');
@@ -398,6 +465,142 @@ export default function MediaInput({ onProcess, isProcessing }) {
                             );
                         })}
                     </div>
+                </div>
+
+                {/* Streamer layout mode: opt-in, off by default. Only a
+                    deliberate tick shows the composition controls. */}
+                <div className="mt-5 rounded-card border border-rule2 p-4" data-tutorial="streamer-layout">
+                    <label className="flex items-start gap-3 cursor-pointer select-none">
+                        <input
+                            type="checkbox"
+                            checked={streamerMode}
+                            onChange={(e) => {
+                                setStreamerMode(e.target.checked);
+                                setStreamerError('');
+                            }}
+                            className="mt-0.5 w-4 h-4 shrink-0 accent-[var(--color-accent)] cursor-pointer"
+                        />
+                        <span className="min-w-0">
+                            <span className="flex items-center gap-1.5 text-sm text-ink">
+                                <Crop size={15} className="text-brass" />
+                                Streamer layout mode
+                            </span>
+                            <span className="mt-1 block text-[11px] leading-relaxed text-muted">
+                                Automatically detect the streamer&apos;s facecam and the main gameplay/content area and
+                                arrange them into a vertical 9:16 composition. Leave it off for normal clipping.
+                            </span>
+                        </span>
+                    </label>
+
+                    {streamerMode && (
+                        <div className="mt-4 space-y-4 animate-fade">
+                            <div>
+                                <p className="eyebrow mb-1.5">composition</p>
+                                <select
+                                    value={streamerComposition}
+                                    onChange={(e) => setStreamerComposition(e.target.value)}
+                                    className="input-field text-sm"
+                                    aria-label="streamer composition"
+                                >
+                                    <option value="auto">Auto detect</option>
+                                    <option value="facecam_above">Facecam above gameplay</option>
+                                    <option value="facecam_overlay">Corner facecam in source</option>
+                                    <option value="side_by_side">Side-by-side</option>
+                                    <option value="manual">Manual crop</option>
+                                </select>
+                            </div>
+
+                            {streamerComposition === 'manual' ? (
+                                <div className="space-y-3">
+                                    {[['Facecam', manualFacecam, setManualFacecam], ['Gameplay', manualContent, setManualContent]].map(([label, region, setter]) => (
+                                        <div key={label}>
+                                            <p className="eyebrow mb-1.5">{label} source rectangle (%)</p>
+                                            <div className="grid grid-cols-4 gap-2">
+                                                {['x', 'y', 'width', 'height'].map((key) => (
+                                                    <label key={key} className="text-[10px] text-muted">
+                                                        {key}
+                                                        <input type="number" min="0" max="100" step="1"
+                                                            value={Math.round((Number(region?.[key]) || 0) * 100)}
+                                                            onChange={(e) => setter((old) => ({ ...old, [key]: Math.max(0, Math.min(100, Number(e.target.value) || 0)) / 100 }))}
+                                                            className="input-field mt-1" aria-label={`${label} ${key} percent`} />
+                                                    </label>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    ))}
+                                    <p className="text-[11px] leading-relaxed text-muted">
+                                        Detector coordinates are proposals. Confirm or adjust both rectangles; each panel is extracted independently.
+                                    </p>
+                                </div>
+                            ) : (
+                                <div>
+                                    <div className="flex items-center justify-between gap-3">
+                                        <p className="eyebrow">facecam size</p>
+                                        <span className="readout text-xs text-ink2">{Math.round(streamerRatio * 100)}%</span>
+                                    </div>
+                                    <input
+                                        type="range" min="20" max="45" step="1"
+                                        value={Math.round(streamerRatio * 100)}
+                                        onChange={(e) => setStreamerRatio((Number(e.target.value) || 33) / 100)}
+                                        className="w-full mt-1 accent-[var(--color-accent)]"
+                                        aria-label="facecam size"
+                                    />
+                                    <p className="text-[11px] text-muted">
+                                        Share of the vertical frame the facecam takes; the gameplay fills the rest.
+                                    </p>
+                                </div>
+                            )}
+
+                            {mode === 'file' && file && (
+                                <div className="flex flex-wrap items-center gap-3">
+                                    <button
+                                        type="button"
+                                        className="btn-secondary text-sm"
+                                        onClick={detectStreamerLayout}
+                                        disabled={streamerBusy || isProcessing}
+                                    >
+                                        {streamerBusy ? <Loader2 size={15} className="animate-spin" /> : <Crop size={15} />}
+                                        {streamerBusy ? 'Analysing…' : 'Detect layout & preview'}
+                                    </button>
+                                    {streamerPreview?.detection && (
+                                        <span className="text-xs text-ink2">
+                                            {streamerPreview.detection.hint}
+                                            {Number.isFinite(Number(streamerPreview.detection.confidence))
+                                                && ` · ${Math.round(Number(streamerPreview.detection.confidence) * 100)}% confidence`}
+                                        </span>
+                                    )}
+                                </div>
+                            )}
+                            {mode === 'url' && (
+                                <p className="text-[11px] leading-relaxed text-muted">
+                                    The layout is detected when the job starts, after the video is fetched.
+                                </p>
+                            )}
+                            {streamerError && (
+                                <p className="text-xs text-danger" role="alert">{streamerError}</p>
+                            )}
+                            {streamerPreview?.detection?.layout === 'unknown' && (
+                                <p className="text-xs text-muted" role="status">
+                                    No clear facecam was found. Pick a composition above, or use Manual crop
+                                    to place the facecam band yourself.
+                                </p>
+                            )}
+                            {streamerPreview?.detection?.requires_manual_review && (
+                                <p className="text-xs text-brass" role="status">
+                                    Webcam boundaries are uncertain. Review the proposed rectangle in Manual crop before submitting.
+                                </p>
+                            )}
+                            {previewUrl && (
+                                <div className="rounded-input overflow-hidden border border-rule2 bg-paper3 w-40">
+                                    <img
+                                        src={previewUrl}
+                                        alt="Preview of the vertical streamer composition"
+                                        className="w-full h-auto block"
+                                    />
+                                </div>
+                            )}
+                        </div>
+                    )}
                 </div>
 
                 {/* Advanced generation controls — collapsed by default; blank = AI decides */}

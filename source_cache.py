@@ -179,6 +179,19 @@ def _link_or_copy(src, dst):
         shutil.copyfile(src, dst)
 
 
+def cached_path(url):
+    """The cached whole-source file for ``url``, or None when not cached.
+
+    Read-only: used by the operations view to say where a job's download
+    already exists on this host. It never stores, prunes or extends an entry.
+    """
+    vid = video_id(url)
+    if not vid or not cache_dir():
+        return None
+    path = _paths(vid)[0]
+    return path if os.path.isfile(path) else None
+
+
 def fetch(url, output_dir):
     """(path in ``output_dir``, title) of a cached copy of ``url``, or None."""
     if not enabled():

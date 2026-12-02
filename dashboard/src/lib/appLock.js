@@ -30,8 +30,14 @@ export function clearLockToken() {
 export async function verifyLockToken(token) {
   if (!token) return false;
   try {
+    // Bounded for the same reason as /api/config: this answer is what lets the
+    // app past its loading screen, so a stalled request must not hold it there.
+    const signal = typeof AbortSignal !== 'undefined' && AbortSignal.timeout
+      ? AbortSignal.timeout(15000)
+      : undefined;
     const res = await fetch(getApiUrl('/api/auth/app-session'), {
       headers: { Authorization: `Bearer ${token}` },
+      signal,
     });
     return res.ok;
   } catch (_) {

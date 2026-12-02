@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Upload, Sparkles, Youtube, Instagram, Share2, ChevronDown, Check, Activity, LayoutDashboard, Settings, Plus, History, X, Terminal, Shield, LayoutGrid, Image, Globe, RotateCcw, Calendar, AlertTriangle, Bot, Users, Smartphone, ExternalLink, Copy, CheckCircle2, Mail, Loader2, Download, Menu, Lock, Rocket, Video, CalendarClock } from 'lucide-react';
+import { Upload, Sparkles, Youtube, Instagram, Share2, ChevronDown, Check, Activity, LayoutDashboard, Settings, Plus, History, X, Terminal, Shield, LayoutGrid, Image, Globe, RotateCcw, Calendar, AlertTriangle, Bot, Users, Smartphone, ExternalLink, Copy, CheckCircle2, Mail, Loader2, Download, Menu, Lock, Rocket, Video, CalendarClock, Send } from 'lucide-react';
 import KeyInput from './components/KeyInput';
 import MediaInput from './components/MediaInput';
 import McpConnectCard from './components/McpConnectCard';
@@ -33,6 +33,8 @@ import ProfileMenu from './components/ProfileMenu';
 import Modal from './components/ui/Modal';
 import DashboardPreferences from './components/DashboardPreferences';
 import { OverviewPage, MyVideosPage, PublishingQueuePage, ConnectedAccountsPage, PublishingHistoryPage } from './components/SnipzyDashboard';
+import PublishingDashboard from './components/publishing/PublishingDashboard';
+import { listConnectedAccounts } from './components/publishing/publishingApi';
 import AdminPanel from './components/AdminPanel';
 import { useAuth } from './contexts/AuthContext';
 import { apiFetch, apiJson, QuotaError, QUOTA_WALL_EVENT, openQuotaWall } from './lib/api';
@@ -355,6 +357,11 @@ function App() {
   const [uploadUserId, setUploadUserId] = useState(() => localStorage.getItem('uploadUserId') || '');
   const [userProfiles, setUserProfiles] = useState([]); // List of {username, connected: []}
   const [userProfilesState, setUserProfilesState] = useState('idle');
+  const [youtubeAccounts, setYoutubeAccounts] = useState(null);
+  const [youtubeConfig, setYoutubeConfig] = useState(null);
+  // The YouTube OAuth callback lands on #app?tab=connected-accounts&youtube=…;
+  // the outcome is kept before the deep-link effect drops the query.
+  const [youtubeReturn, setYoutubeReturn] = useState(null);
   // Post-generation social nudge: shown at the results peak until the user
   // either connects a network or dismisses it. Only 2.7% of cloud users who
   // reach the social flow ever connect an account — this is the moment (clips
@@ -913,6 +920,26 @@ function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [uploadPostKey, isManaged]);
 
+  useEffect(() => {
+    if (billingEnabled && !isSignedIn) {
+      setYoutubeAccounts([]);
+      return undefined;
+    }
+    if (activeTab !== 'dashboard' && youtubeAccounts !== null && !youtubeReturn) {
+      return undefined;
+    }
+    let cancelled = false;
+    listConnectedAccounts()
+      .then((data) => {
+        if (cancelled) return;
+        setYoutubeAccounts(Array.isArray(data?.accounts) ? data.accounts : []);
+        setYoutubeConfig(data?.providers?.youtube || null);
+      })
+      .catch(() => { /* keep last known YouTube account state */ });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [billingEnabled, isSignedIn, activeTab, youtubeReturn]);
+
   // For managed users, fetch the durable R2 URLs of the current job's clips. The
   // preview player prefers them (free egress, edge-served, and not competing with
   // the renders for the API process), and falls back to /videos when the local
@@ -1163,7 +1190,7 @@ function App() {
   // dropped so a reload does not keep forcing the tab.
   const [autopilotConnected, setAutopilotConnected] = useState(null); // connect outcome, see lib/connectReturn.js
   useEffect(() => {
-    const DEEP_LINK_TABS = ['overview', 'dashboard', 'history', 'publishing-queue', 'connected-accounts', 'publishing-history', 'settings', 'autopilot', 'thumbnails', 'saasshorts', 'admin'];
+    const DEEP_LINK_TABS = ['overview', 'dashboard', 'history', 'publishing', 'publishing-queue', 'connected-accounts', 'publishing-history', 'settings', 'autopilot', 'thumbnails', 'saasshorts', 'admin'];
     const apply = () => {
       const hash = window.location.hash || '';
       if (!hash.startsWith('#app?')) return;
@@ -1175,6 +1202,9 @@ function App() {
       // (lib/connectReturn.js): a cancel also comes back with connected=1.
       if (tab === 'autopilot' && params.get('connected') === '1') {
         setAutopilotConnected(readConnectReturn(window.location.search));
+      }
+      if (tab === 'connected-accounts' && params.get('youtube')) {
+        setYoutubeReturn({ outcome: params.get('youtube'), reason: params.get('reason') || '' });
       }
       try {
         window.history.replaceState(null, '', `${window.location.pathname}${stripConnectReturn(window.location.search)}#app`);
@@ -1535,10 +1565,14 @@ function App() {
     { id: 'overview', ord: '01', icon: LayoutDashboard, label: 'Overview', short: 'overview', primary: true },
     { id: 'dashboard', ord: '02', icon: Upload, label: 'Create Clips', short: 'create', primary: true },
     { id: 'history', ord: '03', icon: Video, label: 'My Videos', short: 'videos', primary: true },
-    { id: 'publishing-queue', ord: '04', icon: CalendarClock, label: 'Publishing Queue', short: 'queue', primary: true },
-    { id: 'connected-accounts', ord: '05', icon: Share2, label: 'Connected Accounts', short: 'accounts' },
-    { id: 'publishing-history', ord: '06', icon: History, label: 'Publishing History', short: 'published' },
-    { id: 'settings', ord: '07', icon: Settings, label: 'Settings', short: 'settings' },
+    // The publishing workspace (overview · composer · calendar · queue) takes
+    // the primary slot the Upload-Post schedule used to hold; that page keeps
+    // its own entry below, because it shows a different thing.
+    { id: 'publishing', ord: '04', icon: Send, label: 'Publishing', short: 'publish', primary: true },
+    { id: 'publishing-queue', ord: '05', icon: CalendarClock, label: 'Upload-Post', short: 'schedule' },
+    { id: 'connected-accounts', ord: '06', icon: Share2, label: 'Connected Accounts', short: 'accounts' },
+    { id: 'publishing-history', ord: '07', icon: History, label: 'Publishing History', short: 'published' },
+    { id: 'settings', ord: '08', icon: Settings, label: 'Settings', short: 'settings' },
   ];
   const toolNavItems = [
     ...(billingEnabled ? [{ id: 'autopilot', ord: '08', icon: Rocket, label: 'Autopilot', short: 'autopilot', isNew: true }] : []),
@@ -1919,6 +1953,16 @@ function App() {
             />
           )}
 
+          {activeTab === 'publishing' && (
+            <PublishingDashboard
+              libraryAvailable={billingEnabled && isSignedIn}
+              onNeedSignIn={() => setShowLogin(true)}
+              sessionJobId={jobId}
+              sessionResults={results}
+              onNavigate={goToTab}
+            />
+          )}
+
           {activeTab === 'publishing-queue' && (
             <PublishingQueuePage
               apiKey={uploadPostKey}
@@ -1932,6 +1976,7 @@ function App() {
             <ConnectedAccountsPage
               userProfiles={userProfiles}
               profilesState={userProfilesState}
+              justConnected={youtubeReturn}
               selectedProfile={uploadUserId}
               apiKey={uploadPostKey}
               onConnect={isManaged ? handleConnectSocials : () => window.open('https://app.upload-post.com/manage-users', '_blank', 'noopener')}
@@ -2799,6 +2844,10 @@ function App() {
                           isManaged={isManaged}
                           connectedPlatforms={(userProfiles.find((p) => p.username === uploadUserId) || userProfiles[0])?.connected ?? null}
                           onConnectSocials={isManaged ? handleConnectSocials : null}
+                          youtubeAccounts={youtubeAccounts}
+                          youtubeConfig={youtubeConfig}
+                          onOpenConnectedAccounts={() => goToTab('connected-accounts')}
+                          onOpenPublishing={() => goToTab('publishing')}
                           onPlay={(time) => handleClipPlay(time)}
                           onPause={handleClipPause}
                           onBulkSubtitle={handleBulkSubtitles}

@@ -45,7 +45,11 @@ def test_a_clip_pointing_at_a_file_never_written_posts_the_one_it_has(tmp_path, 
     (job_dir / "t_metadata.json").write_text("{}")
     (job_dir / "t_clip_1.mp4").write_bytes(b"clean")
     (job_dir / "subtitled_5_t_clip_1.mp4").write_bytes(b"captioned")
-    clip = {"video_url": f"/videos/{job_id}/edited_t_clip_1.mp4", "title": "t"}
+    # This fixture predates the approval gate on /api/social/post: a clip the
+    # user has approved is what the endpoint accepts, so say so explicitly
+    # rather than relying on the default (which is PENDING).
+    clip = {"video_url": f"/videos/{job_id}/edited_t_clip_1.mp4", "title": "t",
+            "approval_status": "APPROVED"}
     app_module.jobs[job_id] = {"status": "completed", "result": {"clips": [clip]}}
     monkeypatch.setattr(app_module, "OUTPUT_DIR", str(tmp_path))
     sent = {}

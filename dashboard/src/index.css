@@ -141,7 +141,7 @@
   }
   .btn-danger:hover { background: color-mix(in oklab, var(--color-danger) 12%, transparent); }
 
-  .badge-ok, .badge-warn, .badge-danger, .badge-brass, .badge-float {
+  .badge-ok, .badge-warn, .badge-danger, .badge-brass, .badge-muted, .badge-float {
     font-family: var(--font-mono);
     font-size: 10.5px;
     letter-spacing: var(--tracking-micro);
@@ -156,6 +156,8 @@
   .badge-warn   { color: var(--color-warn);   background: color-mix(in oklab, var(--color-warn) 12%, transparent); }
   .badge-danger { color: var(--color-danger); background: color-mix(in oklab, var(--color-danger) 12%, transparent); }
   .badge-brass  { color: var(--color-accent); background: color-mix(in oklab, var(--color-accent) 12%, transparent); }
+  /* Neutral pill: cancelled/withdrawn things that are not failures. */
+  .badge-muted  { color: var(--color-muted); background: color-mix(in oklab, var(--color-muted) 14%, transparent); }
   /* Floating badge overlapping a card border ("most popular"): needs an OPAQUE
      base or the border line shows straight through the pill. */
   .badge-float  {

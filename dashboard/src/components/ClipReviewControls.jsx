@@ -26,9 +26,14 @@ export default function ClipReviewControls({ clip, jobId, onUpdated }) {
         }
     };
 
-    const setApproval = (status) => send(
-        `/api/clips/${encodeURIComponent(jobId)}/${clip.clip_index}/approval`,
-        { method: 'PUT', body: JSON.stringify({ status }) });
+    const setApproval = (status) => {
+        // clip_index in the approval API is really the render_index; fall back to the
+        // review response's clip_index and then the array position, same as clipPosting.js.
+        const rawIndex = clip?.render_index ?? clip?.clip_index ?? 0;
+        return send(
+            `/api/clips/${encodeURIComponent(jobId)}/${rawIndex}/approval`,
+            { method: 'PUT', body: { status } });
+    };
 
     const badgeClass = approval === 'APPROVED'
         ? 'text-ok border-ok/30 bg-ok/10'

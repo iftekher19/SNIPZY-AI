@@ -8,6 +8,7 @@ import { apiJson } from '../lib/api';
 import { getApiUrl } from '../config';
 import { SOCIAL_PLATFORMS } from '../lib/socialPlatforms';
 import HistoryTab from './HistoryTab';
+import YouTubeAccountsCard from './publishing/YouTubeAccountsCard';
 
 const PLATFORM_LOOKUP = Object.fromEntries(SOCIAL_PLATFORMS.map((p) => [p.value, p]));
 const TIKTOK = { value: 'tiktok', label: 'TikTok', Icon: Video };
@@ -357,11 +358,12 @@ export function PublishingQueuePage({ apiKey, profile, canLoad, onNavigate }) {
   );
 }
 
-export function ConnectedAccountsPage({ userProfiles, profilesState = 'idle', selectedProfile, apiKey, onConnect, onRefresh, onSelectProfile, onNavigate }) {
+export function ConnectedAccountsPage({ userProfiles, profilesState = 'idle', selectedProfile, apiKey, onConnect, onRefresh, onSelectProfile, onNavigate, justConnected = null }) {
   const profile = userProfiles.find((p) => p.username === selectedProfile) || userProfiles[0];
   const connected = profile?.connected || [];
   return <div className="h-full overflow-y-auto custom-scrollbar"><div className="mx-auto max-w-5xl p-4 sm:p-6 lg:p-8">
-    <PageHeading eyebrow="INTEGRATIONS" title="Connected accounts" detail="Connection status is read from your actual Upload-Post profile. OAuth connections directly to YouTube or TikTok are not configured in this app." action={apiKey ? <button className="btn-quiet px-4 py-2" onClick={onRefresh}><RefreshCw size={15} /> Refresh status</button> : null} />
+    <PageHeading eyebrow="INTEGRATIONS" title="Connected accounts" detail="Channels connected directly to SNIPZY are listed first; the Upload-Post profile below reports which networks it posts to." action={apiKey ? <button className="btn-quiet px-4 py-2" onClick={onRefresh}><RefreshCw size={15} /> Refresh status</button> : null} />
+    <YouTubeAccountsCard justConnected={justConnected} onNavigate={onNavigate} />
     {userProfiles.length > 1 && <label className="mt-6 block max-w-sm text-xs text-muted">Upload-Post profile<select value={selectedProfile || profile?.username || ''} onChange={(e) => onSelectProfile(e.target.value)} className="input-field mt-2">{userProfiles.map((item) => <option key={item.username} value={item.username}>{item.username}</option>)}</select></label>}
     <section className="card mt-6 p-4 sm:p-6"><div className="mb-5 flex items-start gap-3"><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-input bg-paper3 text-brass"><Share2 size={19} /></span><div><h2 className="font-medium text-ink">Upload-Post connection</h2><p className="mt-1 text-xs text-muted">SNIPZY reads platform status from the selected profile. API keys stay in this browser and are never displayed here.</p></div></div>
       {profilesState === 'error' && userProfiles.length > 0 && <p role="alert" className="mb-4 text-sm text-danger">Could not refresh profile status. Showing the last data loaded.</p>}
@@ -370,7 +372,7 @@ export function ConnectedAccountsPage({ userProfiles, profilesState = 'idle', se
           : profilesState === 'error' ? <EmptyState icon={AlertCircle} title="Could not load profiles" detail="Check the Upload-Post connection and refresh the profile status. This does not confirm that no profile exists." action={apiKey ? <button className="btn-quiet px-3 py-2 text-xs" onClick={onRefresh}>Try again</button> : null} />
             : <EmptyState icon={Share2} title={apiKey ? 'No profile found' : 'Upload-Post is not configured'} detail={apiKey ? 'The profile endpoint returned no profiles. Create one in Upload-Post, then refresh status.' : 'Add your Upload-Post API key in Settings. Direct YouTube and TikTok OAuth flows are not implemented yet.'} action={!apiKey ? <button className="btn-quiet px-3 py-2 text-xs" onClick={() => onNavigate('settings')}>Open settings</button> : null} />}
     </section>
-    <p className="mt-4 text-xs leading-relaxed text-muted">Connected here means the profile reports that platform through Upload-Post. It does not confirm eligibility for TikTok direct posting or grant a YouTube Data API OAuth scope.</p>
+    <p className="mt-4 text-xs leading-relaxed text-muted">Connected in the Upload-Post section means that profile reports the platform through Upload-Post. It does not by itself grant the YouTube Data API scope: direct uploads use the channel connected above, with its own Google authorization.</p>
     <div className="mt-6 flex flex-wrap gap-2"><button className="btn-quiet px-4 py-2 text-xs" onClick={() => window.open('https://app.upload-post.com/manage-users', '_blank', 'noopener')}>Manage Upload-Post profiles <ExternalLink size={13} /></button><button className="btn-quiet px-4 py-2 text-xs" onClick={onConnect}>Connect in Upload-Post <ExternalLink size={13} /></button></div>
   </div></div>;
 }

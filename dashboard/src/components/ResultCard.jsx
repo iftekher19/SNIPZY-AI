@@ -1,8 +1,23 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Download, Share2, AlertCircle, Loader2, Copy, Check, Wand2, Type, Calendar, Languages, FileText, Link2, Scissors, Crosshair, Sparkles } from 'lucide-react';
+import { Download, Share2, AlertCircle, Loader2, Copy, Check, Wand2, Type, Calendar, Languages, FileText, Link2, Scissors, Crosshair, Sparkles, Youtube } from 'lucide-react';
 import { getApiUrl } from '../config';
 import { apiFetch, QuotaError, openQuotaWall } from '../lib/api';
 import { platformOptions as buildPlatformOptions, defaultPlatformFlags, flagsFromList } from '../lib/socialPlatforms';
+import {
+    buildDirectYouTubePayload,
+    createIdempotencyKey,
+    initialSelectedPlatforms,
+    partitionPlatformsForSubmission,
+    resolvePostingState,
+    YOUTUBE_PRIVACY_OPTIONS,
+} from '../lib/clipPosting';
+import {
+    createPublishJob,
+    errorMessage as publishingErrorMessage,
+    listConnectedAccounts,
+    reauthorizeAccount,
+    startYouTubeConnect,
+} from './publishing/publishingApi';
 import { track } from '../lib/analytics';
 import SubtitleModal from './SubtitleModal';
 import HookModal from './HookModal';
@@ -61,7 +76,7 @@ function formatDuration(clip) {
     return `${String(Math.floor(secs / 60)).padStart(2, '0')}:${String(secs % 60).padStart(2, '0')}`;
 }
 
-export default function ResultCard({ clip, index, jobId, durable, uploadPostKey, uploadUserId, geminiApiKey, elevenLabsKey, isManaged, onPlay, onPause, onBulkSubtitle, clipCount = 1, bulkProgress, initialState = null, onStateChange, connectedPlatforms = null, onConnectSocials, onEditClip = null, onReframeClip = null, onModeChanged = null, onUpgrade = null }) {
+export default function ResultCard({ clip, index, jobId, durable, uploadPostKey, uploadUserId, geminiApiKey, elevenLabsKey, isManaged, onPlay, onPause, onBulkSubtitle, clipCount = 1, bulkProgress, initialState = null, onStateChange, connectedPlatforms = null, onConnectSocials, youtubeAccounts: propYoutubeAccounts = null, youtubeConfig: propYoutubeConfig = null, onOpenConnectedAccounts = null, onOpenPublishing = null, onEditClip = null, onReframeClip = null, onModeChanged = null, onUpgrade = null }) {
     const qualityScore = Number.isFinite(clip.quality_score)
         ? clip.quality_score
         : (Number.isFinite(clip.predicted_score) ? clip.predicted_score : undefined);
@@ -268,6 +283,16 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
     const [isScheduling, setIsScheduling] = useState(false);
     const [scheduleDate, setScheduleDate] = useState("");
 
+    const [ytAccounts, setYtAccounts] = useState(() => (Array.isArray(propYoutubeAccounts) ? propYoutubeAccounts : []));
+    const [ytConfig, setYtConfig] = useState(() => propYoutubeConfig ?? null);
+    const [ytLoading, setYtLoading] = useState(false);
+    const [ytConnecting, setYtConnecting] = useState(false);
+    const [youtubeAccountId, setYoutubeAccountId] = useState("");
+    const [ytPrivacy, setYtPrivacy] = useState("private");
+    const [ytMadeForKids, setYtMadeForKids] = useState(false);
+    const ytAttemptRef = useRef({ key: '', body: '' });
+    const userTouchedPlatformsRef = useRef(false);
+
     const [posting, setPosting] = useState(false);
     const [postResult, setPostResult] = useState(null);
     const [copied, setCopied] = useState(null);
@@ -370,13 +395,67 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
             .catch(() => {});
     }, [jobId, index]);
 
-    // Which platforms the selected profile actually has linked. `null` means
-    // unknown (profile list not loaded) — in that case nothing is gated.
-    const knownConnections = Array.isArray(connectedPlatforms);
-    const noAccountsConnected = knownConnections && connectedPlatforms.length === 0;
-    const platformOptions = knownConnections
-        ? PLATFORM_OPTIONS.map((o) => (connectedPlatforms.includes(o.value) ? o : { ...o, disabled: true, hint: 'not connected' }))
-        : PLATFORM_OPTIONS;
+    useEffect(() => {
+        if (Array.isArray(propYoutubeAccounts)) setYtAccounts(propYoutubeAccounts);
+    }, [propYoutubeAccounts]);
+
+    useEffect(() => {
+        if (propYoutubeConfig !== null && propYoutubeConfig !== undefined) setYtConfig(propYoutubeConfig);
+    }, [propYoutubeConfig]);
+
+    useEffect(() => {
+        if (!showModal) return undefined;
+        let active = true;
+        setYtLoading(true);
+        listConnectedAccounts()
+            .then((data) => {
+                if (!active) return;
+                if (Array.isArray(data?.accounts)) setYtAccounts(data.accounts);
+                if (data?.providers?.youtube) setYtConfig(data.providers.youtube);
+            })
+            .catch(() => { /* keep prop-supplied or last-known YouTube account state */ })
+            .finally(() => { if (active) setYtLoading(false); });
+        return () => { active = false; };
+    }, [showModal]);
+
+    const postingState = resolvePostingState({
+        clip,
+        isManaged,
+        uploadPostKey,
+        uploadUserId,
+        connectedPlatforms,
+        youtubeAccounts: ytAccounts,
+        youtubeConfig: ytConfig,
+        baseOptions: PLATFORM_OPTIONS,
+    });
+    const {
+        isApproved,
+        hasUploadPost,
+        connectedYouTubeAccounts,
+        reauthYouTubeAccounts,
+        hasDirectYouTube,
+        youtubeConfigured,
+        noUploadPostAccountsConnected,
+        platformOptions,
+        availablePlatforms,
+        hasAnyDestination,
+        canPost,
+        showConnectYouTube,
+    } = postingState;
+
+    const noAccountsConnected = !hasDirectYouTube && noUploadPostAccountsConnected;
+
+    useEffect(() => {
+        if (!connectedYouTubeAccounts.length) {
+            setYoutubeAccountId('');
+            return;
+        }
+        setYoutubeAccountId((current) => (
+            connectedYouTubeAccounts.some((account) => account.id === current)
+                ? current
+                : connectedYouTubeAccounts[0].id
+        ));
+    }, [connectedYouTubeAccounts]);
 
     const handleConnectAccounts = () => {
         setShowModal(false);
@@ -384,11 +463,47 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
         else window.open('https://app.upload-post.com', '_blank', 'noopener');
     };
 
+    const handleConnectYouTube = async () => {
+        if (youtubeConfigured === false) {
+            setShowModal(false);
+            if (onOpenConnectedAccounts) onOpenConnectedAccounts();
+            return;
+        }
+        setYtConnecting(true);
+        setPostResult(null);
+        try {
+            const request = reauthYouTubeAccounts.length
+                ? () => reauthorizeAccount(reauthYouTubeAccounts[0].id)
+                : startYouTubeConnect;
+            const data = await request();
+            if (!data?.authorize_url) {
+                throw new Error('The server did not return a YouTube authorization URL.');
+            }
+            window.location.assign(data.authorize_url);
+        } catch (e) {
+            if (onOpenConnectedAccounts && (e?.status === 503 || youtubeConfigured === false)) {
+                setShowModal(false);
+                onOpenConnectedAccounts();
+                return;
+            }
+            setPostResult({
+                success: false,
+                msg: publishingErrorMessage(e, 'Could not start YouTube connection.'),
+            });
+        } finally {
+            setYtConnecting(false);
+        }
+    };
+
     // Initialize/Reset form when modal opens
     useEffect(() => {
         if (showModal) {
+            userTouchedPlatformsRef.current = false;
+            ytAttemptRef.current = { key: '', body: '' };
             setPostTitle(displayTitle || "Viral Short");
-            setPostDescription(clip.description || clip.video_description_for_instagram || clip.video_description_for_tiktok || "");
+            setPostDescription(metadataYoutubeDescription || clip.description || clip.video_description_for_youtube || clip.video_description_for_instagram || clip.video_description_for_tiktok || "");
+            setYtPrivacy("private");
+            setYtMadeForKids(false);
             setIsScheduling(false);
             setScheduleDate("");
             setPostResult(null);
@@ -397,17 +512,26 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                 const storedDefaults = JSON.parse(localStorage.getItem('snipzy_default_publish_platforms') || 'null');
                 if (Array.isArray(storedDefaults)) savedDefaults = storedDefaults;
             } catch { /* keep the built-in defaults */ }
-            // Only preselect platforms the profile can actually publish to.
-            if (knownConnections) {
-                setPlatforms(flagsFromList(savedDefaults
-                    ? savedDefaults.filter((platform) => connectedPlatforms.includes(platform))
-                    : connectedPlatforms));
-            } else if (savedDefaults) setPlatforms(flagsFromList(savedDefaults));
+            setPlatforms(flagsFromList(initialSelectedPlatforms({ availablePlatforms, savedDefaults })));
         }
         // Reset only when the modal opens for a clip; connection changes while
         // it is open must not wipe the user's selection.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [showModal, clip]);
+
+    // If YouTube accounts finish loading after the modal opens and the user has
+    // not manually changed platforms yet, preselect newly available ones.
+    const availableKey = availablePlatforms.join(',');
+    useEffect(() => {
+        if (!showModal || userTouchedPlatformsRef.current) return;
+        let savedDefaults = null;
+        try {
+            const storedDefaults = JSON.parse(localStorage.getItem('snipzy_default_publish_platforms') || 'null');
+            if (Array.isArray(storedDefaults)) savedDefaults = storedDefaults;
+        } catch { /* keep defaults */ }
+        setPlatforms(flagsFromList(initialSelectedPlatforms({ availablePlatforms, savedDefaults })));
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [availableKey, showModal]);
 
     const handleAutoEdit = async () => {
         setIsEditing(true);
@@ -781,26 +905,22 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
         }
     };
 
-    // Managed (cloud plan/trial) users post with the server-side key — no BYOK needed
-    const isApproved = String(clip.approval_status || 'PENDING').toUpperCase() === 'APPROVED';
-    const canPost = isApproved && (isManaged || (uploadPostKey && uploadUserId));
-
     const handlePost = async () => {
         if (!isApproved) {
             setPostResult({ success: false, msg: 'Approve this clip before selecting it for publishing.' });
             return;
         }
-        if (!canPost) {
-            setPostResult({ success: false, msg: "Missing API Key or User ID." });
+        if (!hasAnyDestination) {
+            setPostResult({
+                success: false,
+                msg: showConnectYouTube
+                    ? 'Connect a YouTube channel before publishing.'
+                    : 'Connect a social account first.',
+            });
             return;
         }
 
-        if (noAccountsConnected) {
-            setPostResult({ success: false, msg: "Connect a social account first." });
-            return;
-        }
-
-        const selectedPlatforms = Object.keys(platforms).filter(k => platforms[k]);
+        const selectedPlatforms = Object.keys(platforms).filter((k) => platforms[k]);
         if (selectedPlatforms.length === 0) {
             setPostResult({ success: false, msg: "Select at least one platform." });
             return;
@@ -811,62 +931,137 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
             return;
         }
 
+        const { directYouTube, uploadPostPlatforms } = partitionPlatformsForSubmission({
+            selectedPlatforms,
+            hasDirectYouTube,
+        });
+
+        if (uploadPostPlatforms.length > 0 && !hasUploadPost) {
+            setPostResult({
+                success: false,
+                msg: "Configure Upload-Post API key and user ID in Settings to publish to other platforms.",
+            });
+            return;
+        }
+
+        let directPayload = null;
+        if (directYouTube) {
+            try {
+                directPayload = buildDirectYouTubePayload({
+                    jobId,
+                    clip,
+                    index,
+                    title: postTitle,
+                    description: postDescription,
+                    youtubeAccountId,
+                    privacyStatus: ytPrivacy,
+                    madeForKids: ytMadeForKids,
+                    isScheduling,
+                    scheduleDate,
+                    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+                });
+            } catch (e) {
+                setPostResult({ success: false, msg: e.message });
+                return;
+            }
+        }
+
         setPosting(true);
         setPostResult(null);
 
         try {
-            const payload = {
-                job_id: jobId,
-                clip_index: index,
-                api_key: uploadPostKey,
-                user_id: uploadUserId,
-                platforms: selectedPlatforms,
-                title: postTitle,
-                description: postDescription
-            };
+            const messages = [];
+            let usedDirect = false;
 
-            if (isScheduling && scheduleDate) {
-                // Convert to ISO-8601
-                payload.scheduled_date = new Date(scheduleDate).toISOString();
-                // Optional: pass timezone if needed, backend defaults to UTC or we can send user's timezone
-                payload.timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+            if (directPayload) {
+                const fingerprint = JSON.stringify(directPayload);
+                if (ytAttemptRef.current.body !== fingerprint) {
+                    ytAttemptRef.current = { key: createIdempotencyKey('pub'), body: fingerprint };
+                }
+                try {
+                    const queued = await createPublishJob(directPayload, ytAttemptRef.current.key);
+                    ytAttemptRef.current = { key: '', body: '' };
+                    usedDirect = true;
+                    if (queued?.created === false) {
+                        messages.push("YouTube publish was already queued.");
+                    } else {
+                        messages.push(isScheduling
+                            ? "YouTube publish scheduled! Track it in Publishing."
+                            : "Queued for YouTube! Track it in Publishing.");
+                    }
+                } catch (err) {
+                    if (err instanceof QuotaError) {
+                        setShowModal(false);
+                        openQuotaWall(err, 'social_post');
+                        return;
+                    }
+                    throw new Error(publishingErrorMessage(err, 'Could not queue YouTube publish.'));
+                }
             }
 
-            const res = await apiFetch('/api/social/post', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
-            });
+            if (uploadPostPlatforms.length > 0) {
+                const payload = {
+                    job_id: jobId,
+                    clip_index: index,
+                    api_key: uploadPostKey,
+                    user_id: uploadUserId,
+                    platforms: uploadPostPlatforms,
+                    title: postTitle,
+                    description: postDescription
+                };
 
-            if (!res.ok) {
-                const errText = await res.text();
-                let detail = errText;
-                try { detail = JSON.parse(errText).detail || errText; } catch { /* not JSON */ }
-                throw new Error(detail);
+                if (isScheduling && scheduleDate) {
+                    // Convert to ISO-8601
+                    payload.scheduled_date = new Date(scheduleDate).toISOString();
+                    // Optional: pass timezone if needed, backend defaults to UTC or we can send user's timezone
+                    payload.timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+                }
+
+                const res = await apiFetch('/api/social/post', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                if (!res.ok) {
+                    const errText = await res.text();
+                    let detail = errText;
+                    try { detail = JSON.parse(errText).detail || errText; } catch { /* not JSON */ }
+                    throw new Error(detail);
+                }
+
+                const sent = await res.json().catch(() => ({}));
+                // Free plan: posting is a paid feature it can try a few times.
+                const freeLeft = typeof sent?.free_posts_left === 'number'
+                    ? ` ${sent.free_posts_left} free post${sent.free_posts_left === 1 ? '' : 's'} left; posting is part of the paid plans.`
+                    : '';
+                if (isScheduling || !sent?.request_id) {
+                    messages.push((isScheduling ? "Scheduled successfully!" : "Sent for publishing.") + freeLeft);
+                } else {
+                    // A 200 only means Upload-Post took the file: follow the post to
+                    // its real end, so a platform that fails says so here.
+                    setPostResult({
+                        success: true,
+                        msg: messages.length ? `${messages.join(' ')} Publishing remaining platforms…` : "Publishing…",
+                        directQueued: usedDirect,
+                    });
+                    const outcome = await followPost(sent.request_id);
+                    if (outcome.failed.length) {
+                        const prefix = messages.length ? `${messages.join(' ')} ` : '';
+                        setPostResult({
+                            success: false,
+                            msg: `${prefix}Failed on ${outcome.failed.join('; ')}`,
+                            directQueued: usedDirect,
+                        });
+                        track('SocialPostFailed', { props: { platforms: uploadPostPlatforms.join(',') } });
+                        return;
+                    }
+                    messages.push((outcome.done ? "Posted successfully!" : "Still publishing: check your accounts in a few minutes.") + freeLeft);
+                }
             }
 
-            const sent = await res.json().catch(() => ({}));
-            // Free plan: posting is a paid feature it can try a few times.
-            const freeLeft = typeof sent?.free_posts_left === 'number'
-                ? ` ${sent.free_posts_left} free post${sent.free_posts_left === 1 ? '' : 's'} left; posting is part of the paid plans.`
-                : '';
-            if (isScheduling || !sent?.request_id) {
-                setPostResult({ success: true, msg: (isScheduling ? "Scheduled successfully!" : "Sent for publishing.") + freeLeft });
-                setTimeout(() => {
-                    setShowModal(false);
-                    setPostResult(null);
-                }, 3000);
-                return;
-            }
-            // A 200 only means Upload-Post took the file: follow the post to
-            // its real end, so a platform that fails says so here.
-            setPostResult({ success: true, msg: "Publishing…" });
-            const outcome = await followPost(sent.request_id);
-            if (outcome.failed.length) {
-                setPostResult({ success: false, msg: `Failed on ${outcome.failed.join('; ')}` });
-                track('SocialPostFailed', { props: { platforms: selectedPlatforms.join(',') } });
-            } else {
-                setPostResult({ success: true, msg: (outcome.done ? "Posted successfully!" : "Still publishing: check your accounts in a few minutes.") + freeLeft });
+            setPostResult({ success: true, msg: messages.join(' '), directQueued: usedDirect });
+            if (!usedDirect) {
                 setTimeout(() => {
                     setShowModal(false);
                     setPostResult(null);
@@ -1296,14 +1491,34 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                 title="post clip"
                 size="md"
                 footer={
-                    noAccountsConnected ? (
-                        <button onClick={handleConnectAccounts} className="btn-primary w-full">
+                    !hasAnyDestination && showConnectYouTube && !ytLoading ? (
+                        <div className="flex flex-col sm:flex-row gap-2 w-full">
+                            <button
+                                type="button"
+                                onClick={handleConnectYouTube}
+                                disabled={ytConnecting}
+                                className="btn-primary w-full"
+                            >
+                                {ytConnecting ? <Loader2 size={16} className="animate-spin" /> : <Youtube size={16} />}
+                                {reauthYouTubeAccounts.length
+                                    ? 'reconnect youtube'
+                                    : (youtubeConfigured === false ? 'open connected accounts' : 'connect youtube')}
+                            </button>
+                            {noAccountsConnected && (
+                                <button type="button" onClick={handleConnectAccounts} className="btn-quiet w-full sm:w-auto shrink-0">
+                                    <Link2 size={16} /> connect accounts
+                                </button>
+                            )}
+                        </div>
+                    ) : noAccountsConnected ? (
+                        <button type="button" onClick={handleConnectAccounts} className="btn-primary w-full">
                             <Link2 size={16} /> connect accounts
                         </button>
                     ) : (
                         <button
+                            type="button"
                             onClick={handlePost}
-                            disabled={posting || !canPost}
+                            disabled={posting || !canPost || Object.keys(platforms).every((k) => !platforms[k])}
                             className="btn-primary w-full"
                         >
                             {posting ? <><Loader2 size={16} className="animate-spin" /> {isScheduling ? 'scheduling…' : 'publishing…'}</> : <><Share2 size={16} /> {isScheduling ? 'schedule post' : 'publish now'}</>}
@@ -1311,17 +1526,50 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                     )
                 }
             >
-                {!canPost && (
+                {!isApproved && (
                     <div className="mb-4 px-3 py-2 rounded-input text-xs text-warn bg-[color-mix(in_oklab,var(--color-warn)_10%,transparent)] flex items-start gap-2">
                         <AlertCircle size={14} className="mt-0.5 shrink-0" />
-                        <div className="lowercase">configure api key in settings first.</div>
+                        <div className="lowercase">approve this clip before selecting it for publishing.</div>
+                    </div>
+                )}
+
+                {ytLoading && !hasAnyDestination && (
+                    <div className="mb-4 px-3 py-2 rounded-input text-xs text-muted bg-paper border border-rule flex items-center gap-2">
+                        <Loader2 size={14} className="animate-spin text-brass shrink-0" />
+                        <span className="lowercase">checking connected youtube channels…</span>
+                    </div>
+                )}
+
+                {!ytLoading && showConnectYouTube && (
+                    <div className="mb-4 px-3 py-2.5 rounded-input text-xs border border-rule bg-paper flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-start gap-2 min-w-0 flex-1 text-ink2">
+                            <Youtube size={14} className="mt-0.5 shrink-0 text-brass" />
+                            <div className="lowercase">
+                                {reauthYouTubeAccounts.length
+                                    ? 'your youtube channel needs to be reconnected before direct publishing.'
+                                    : youtubeConfigured === false
+                                        ? 'direct youtube oauth is not configured on this server yet.'
+                                        : 'no youtube channel connected yet — connect your youtube channel to publish directly.'}
+                            </div>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={handleConnectYouTube}
+                            disabled={ytConnecting}
+                            className="btn-quiet px-3 py-1.5 text-xs shrink-0"
+                        >
+                            {ytConnecting ? <Loader2 size={12} className="animate-spin" /> : <Youtube size={12} />}
+                            {reauthYouTubeAccounts.length
+                                ? 'reconnect youtube'
+                                : (youtubeConfigured === false ? 'connected accounts' : 'connect youtube')}
+                        </button>
                     </div>
                 )}
 
                 {noAccountsConnected && (
                     <div className="mb-4 px-3 py-2 rounded-input text-xs text-warn bg-[color-mix(in_oklab,var(--color-warn)_10%,transparent)] flex items-start gap-2">
                         <AlertCircle size={14} className="mt-0.5 shrink-0" />
-                        <div className="lowercase">no social accounts connected yet — link tiktok, instagram, youtube, facebook, linkedin, threads or bluesky to publish this clip.</div>
+                        <div className="lowercase">no upload-post social accounts connected yet — link tiktok, instagram, facebook, linkedin, threads or bluesky to publish there.</div>
                     </div>
                 )}
 
@@ -1340,6 +1588,7 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                             onChange={(e) => setPostTitle(e.target.value)}
                             className="input-field"
                             placeholder="enter a catchy title…"
+                            maxLength={200}
                         />
                     </div>
 
@@ -1351,6 +1600,7 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                             rows={4}
                             className="input-field resize-none"
                             placeholder="write a caption for your post…"
+                            maxLength={5000}
                         />
                     </div>
 
@@ -1389,14 +1639,83 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                             columns={4}
                             options={platformOptions}
                             value={Object.keys(platforms).filter(k => platforms[k])}
-                            onChange={(arr) => setPlatforms(flagsFromList(arr))}
+                            onChange={(arr) => {
+                                userTouchedPlatformsRef.current = true;
+                                setPlatforms(flagsFromList(arr));
+                            }}
                         />
                     </div>
 
+                    {/* Direct YouTube options */}
+                    {platforms.youtube && hasDirectYouTube && (
+                        <div className="p-3 bg-paper rounded-input border border-rule space-y-3">
+                            <div>
+                                <label className="eyebrow block mb-1.5">YOUTUBE CHANNEL</label>
+                                <select
+                                    value={youtubeAccountId}
+                                    onChange={(e) => setYoutubeAccountId(e.target.value)}
+                                    className="input-field py-2 text-xs"
+                                    aria-label="YouTube channel"
+                                >
+                                    {connectedYouTubeAccounts.map((account) => (
+                                        <option key={account.id} value={account.id}>
+                                            {account.channel_title || account.channel_id}
+                                        </option>
+                                    ))}
+                                </select>
+                                {connectedYouTubeAccounts.find((a) => a.id === youtubeAccountId)?.channel_id && (
+                                    <span className="readout mt-1 block truncate">
+                                        {connectedYouTubeAccounts.find((a) => a.id === youtubeAccountId).channel_id}
+                                    </span>
+                                )}
+                            </div>
+
+                            <div>
+                                <label className="eyebrow block mb-1.5">PRIVACY</label>
+                                <select
+                                    value={ytPrivacy}
+                                    onChange={(e) => setYtPrivacy(e.target.value)}
+                                    className="input-field py-2 text-xs"
+                                    aria-label="YouTube privacy"
+                                >
+                                    {YOUTUBE_PRIVACY_OPTIONS.map((opt) => (
+                                        <option key={opt.value} value={opt.value}>
+                                            {opt.label}
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+
+                            <label className="flex items-start gap-2 text-xs text-ink2 lowercase cursor-pointer">
+                                <input
+                                    type="checkbox"
+                                    checked={ytMadeForKids}
+                                    onChange={(e) => setYtMadeForKids(e.target.checked)}
+                                    className="mt-0.5 w-4 h-4 accent-brass cursor-pointer"
+                                />
+                                <span>made for kids (youtube requires this to be declared)</span>
+                            </label>
+                        </div>
+                    )}
+
                     {postResult && (
-                        <div className={postResult.success ? 'badge-ok' : 'badge-danger'}>
-                            {postResult.success ? <Check size={12} className="shrink-0" /> : <AlertCircle size={12} className="shrink-0" />}
-                            {postResult.msg}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className={postResult.success ? 'badge-ok' : 'badge-danger'}>
+                                {postResult.success ? <Check size={12} className="shrink-0" /> : <AlertCircle size={12} className="shrink-0" />}
+                                {postResult.msg}
+                            </div>
+                            {postResult.directQueued && onOpenPublishing && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setShowModal(false);
+                                        onOpenPublishing();
+                                    }}
+                                    className="text-xs text-brass hover:text-ink underline lowercase"
+                                >
+                                    open publishing →
+                                </button>
+                            )}
                         </div>
                     )}
                 </div>

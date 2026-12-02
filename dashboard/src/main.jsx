@@ -18,6 +18,39 @@ const Legal = lazy(() => import('./Legal.jsx'))
 const OAuthConsent = lazy(() => import('./components/OAuthConsent'))
 const AppLockGate = lazy(() => import('./components/AppLockGate'))
 
+// The screen the app sits on before it has anything to show: the /api/config
+// round trip and the lazy chunk for the first view. A request that stalls
+// (rather than failing) never rejects, and a browser an extension has pointed
+// at a dead proxy never fires `error` either, so both used to wait behind a
+// bare wordmark forever with nothing saying why. After a while, say so and
+// offer the one action that helps.
+const SLOW_BOOT_MS = 12000;
+
+function BootScreen({ label = 'loading…' }) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), SLOW_BOOT_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  return (
+    <div className="min-h-screen bg-paper flex flex-col items-center justify-center gap-4 px-6 text-center">
+      <span className="font-display text-lg text-ink opacity-70">SNIPZY <span className="text-brass">AI</span></span>
+      <span className="text-sm lowercase text-muted">{label}</span>
+      {slow && (
+        <div className="max-w-sm space-y-3">
+          <p className="m-0 text-xs leading-relaxed text-muted">
+            This is taking much longer than usual. The app could not load its files
+            or reach its server, so there is nothing to show yet.
+          </p>
+          <button type="button" onClick={() => window.location.reload()} className="btn-ghost px-4 py-2 text-sm">
+            reload
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function PageShell({ title, children }) {
   return (
     <div className="min-h-screen bg-paper text-ink2">
@@ -174,11 +207,7 @@ function Root() {
   if (!lockChecked) {
     // Same paper and wordmark as the gate, so the half-second before /api/config
     // answers is not a white flash followed by a dark page.
-    return (
-      <div className="min-h-screen bg-paper flex items-center justify-center">
-        <span className="font-display text-lg text-ink opacity-70">SNIPZY <span className="text-brass">AI</span></span>
-      </div>
-    );
+    return <BootScreen label="loading your workspace…" />;
   }
   if (!unlocked) {
     return <AppLockGate onUnlocked={() => setUnlocked(true)} />;
@@ -208,7 +237,7 @@ applyConsent();
 createRoot(document.getElementById('root')).render(
   <StrictMode>
     <AuthProvider>
-      <Suspense fallback={<div className="min-h-screen bg-paper flex items-center justify-center text-muted text-sm lowercase">loading…</div>}>
+      <Suspense fallback={<BootScreen />}>
         <Root />
       </Suspense>
       <CookieBanner />

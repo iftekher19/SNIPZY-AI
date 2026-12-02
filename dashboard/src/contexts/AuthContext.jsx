@@ -146,7 +146,15 @@ export function AuthProvider({ children }) {
   useEffect(() => {
     (async () => {
       try {
-        const cfg = await (await fetch(getApiUrl('/api/config'))).json();
+        // Bounded: this request is what holds `loading` true, and the boot
+        // screen renders nothing else until it settles. A stalled socket (a
+        // proxy that never answers, a backend restarted mid-flight) never
+        // rejects on its own, which left the app on its loading screen
+        // forever; on timeout we fall through to the BYOK path below.
+        const signal = typeof AbortSignal !== 'undefined' && AbortSignal.timeout
+          ? AbortSignal.timeout(15000)
+          : undefined;
+        const cfg = await (await fetch(getApiUrl('/api/config'), { signal })).json();
         setConfig(cfg);
         if (cfg.billingEnabled) {
           const handled = await handleAuthHash();

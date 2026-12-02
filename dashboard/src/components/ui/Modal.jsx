@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { X } from 'lucide-react';
 
 /**
@@ -21,6 +22,19 @@ const SIZES = {
 };
 
 export default function Modal({ isOpen, onClose, title, eyebrow, size = 'md', children, footer, hideClose = false }) {
+  // Escape closes the topmost dialog, the way every other dialog on the
+  // platform does. Registered on the document so it works wherever focus is.
+  useEffect(() => {
+    if (!isOpen || !onClose) return undefined;
+    const onKeyDown = (event) => {
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      onClose();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   return (

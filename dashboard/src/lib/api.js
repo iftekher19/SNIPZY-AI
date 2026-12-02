@@ -2,6 +2,7 @@
 // Adds the Authorization: Bearer header from the stored session token, and turns
 // a 402 (quota exceeded) into a typed QuotaError the UI can catch to prompt a top-up.
 import { getApiUrl } from '../config';
+import { jsonRequestInit } from './jsonRequest';
 
 export const AUTH_TOKEN_KEY = 'openshorts_auth';
 
@@ -67,18 +68,28 @@ export class ApiError extends Error {
   }
 }
 
-// Convenience JSON helper.
+function extractDetail(text) {
+  let detail = '';
+  try {
+    const d = JSON.parse(text).detail;
+    // FastAPI 422 validation errors arrive as a list of error objects.
+    if (Array.isArray(d)) {
+      detail = d.map((e) => {
+        const msg = e.msg || e.message || '';
+        const loc = Array.isArray(e.loc) ? e.loc.join('.') : '';
+        return loc ? `${loc}: ${msg}` : msg;
+      }).join('; ');
+    } else if (typeof d === 'string') {
+      detail = d;
+    }
+  } catch (_) { /* not JSON — leave detail empty */ }
+  return detail;
+}
 export async function apiJson(path, options = {}) {
-  const res = await apiFetch(path, options);
+  const res = await apiFetch(path, jsonRequestInit(options));
   if (!res.ok) {
     const text = await res.text().catch(() => '');
-    let detail = '';
-    try {
-      const d = JSON.parse(text).detail;
-      // FastAPI details are strings here, but validation errors arrive as objects.
-      if (typeof d === 'string') detail = d;
-    } catch (_) { /* not JSON — leave detail empty and fall back to the caller's copy */ }
-    throw new ApiError(res.status, detail, text);
+    throw new ApiError(res.status, extractDetail(text), text);
   }
   return res.json();
 }

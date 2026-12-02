@@ -43,6 +43,14 @@ services:
       APP_LOCK_PASSWORD: ${APP_LOCK_PASSWORD-snipzy}
       # Sessions last this many days on a device (default 30).
       APP_LOCK_DAYS: ${APP_LOCK_DAYS:-30}
+      # Direct YouTube (Phase 3A). The API loads /app/.env itself, so these are
+      # explicit for symmetry with the publisher; a real credential belongs in
+      # .env (untracked), never here.
+      YOUTUBE_CLIENT_ID: ${YOUTUBE_CLIENT_ID:-}
+      YOUTUBE_CLIENT_SECRET: ${YOUTUBE_CLIENT_SECRET:-}
+      YOUTUBE_REDIRECT_URI: ${YOUTUBE_REDIRECT_URI:-}
+      YOUTUBE_TOKEN_ENCRYPTION_KEY: ${YOUTUBE_TOKEN_ENCRYPTION_KEY:-}
+      YOUTUBE_CONNECT_RETURN_URL: ${YOUTUBE_CONNECT_RETURN_URL:-}
     ports:
       - "8000:8000"
     volumes:
@@ -64,6 +72,48 @@ services:
     restart: unless-stopped
     depends_on:
       - backend
+
+  # Durable publishing worker (publishing/worker.py). Its own process, the same
+  # image and the same ./output volume as the backend: the database and the
+  # staged clips both live in output/.publishing, which the retention sweeper
+  # never touches (it skips dot entries). It needs no GPU and opens no port.
+  #
+  # UPLOAD_POST_API_KEY comes from .env (compose substitutes it); never put a
+  # real key in this file. Without it, targets fail visibly as
+  # provider_not_configured instead of uploading somewhere.
+  publisher:
+    image: openshorts-backend:gpu-staged
+    container_name: openshorts-publisher
+    command: ["python", "-u", "-m", "publishing.worker"]
+    working_dir: /app
+    depends_on:
+      - backend
+    environment:
+      PUBLISH_DATABASE_URL: ${PUBLISH_DATABASE_URL:-sqlite:///./output/.publishing/publishing.db}
+      PUBLISH_STAGING_DIR: ${PUBLISH_STAGING_DIR:-./output/.publishing/staging}
+      PUBLISH_CONCURRENCY: ${PUBLISH_CONCURRENCY:-2}
+      PUBLISH_LEASE_SECONDS: ${PUBLISH_LEASE_SECONDS:-180}
+      PUBLISH_MAX_ATTEMPTS: ${PUBLISH_MAX_ATTEMPTS:-4}
+      UPLOAD_POST_API_KEY: ${UPLOAD_POST_API_KEY:-}
+      UPLOAD_POST_PROFILE: ${UPLOAD_POST_PROFILE:-}
+      # Direct YouTube needs the same credentials *and the same encryption key*
+      # as the API: the worker decrypts the channel's refresh token itself. The
+      # worker does not read .env, so these must be passed here.
+      YOUTUBE_CLIENT_ID: ${YOUTUBE_CLIENT_ID:-}
+      YOUTUBE_CLIENT_SECRET: ${YOUTUBE_CLIENT_SECRET:-}
+      YOUTUBE_REDIRECT_URI: ${YOUTUBE_REDIRECT_URI:-}
+      YOUTUBE_TOKEN_ENCRYPTION_KEY: ${YOUTUBE_TOKEN_ENCRYPTION_KEY:-}
+      YOUTUBE_UPLOAD_CHUNK_BYTES: ${YOUTUBE_UPLOAD_CHUNK_BYTES:-8388608}
+      YOUTUBE_UPLOAD_TIMEOUT_SECONDS: ${YOUTUBE_UPLOAD_TIMEOUT_SECONDS:-600}
+      YOUTUBE_UPLOAD_RESUME_ATTEMPTS: ${YOUTUBE_UPLOAD_RESUME_ATTEMPTS:-3}
+    volumes:
+      - .:/app
+      - /app/__pycache__
+      - ./output:/app/output
+    # Docker sends SIGTERM, then kills at the grace period. The worker stops
+    # claiming, lets in-flight uploads finish and hands back the rest.
+    stop_grace_period: 45s
+    restart: unless-stopped
 
   renderer:
     build:

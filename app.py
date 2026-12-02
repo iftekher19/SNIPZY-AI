@@ -4713,6 +4713,14 @@ app.include_router(_mcp_server.router)
 import free_tools as _free_tools
 app.include_router(_free_tools.router)
 
+# Durable publishing (/api/publishing/*). Its own SQLite state under
+# output/.publishing and its own worker process (publishing/worker.py); the
+# render queue above is untouched and POST /api/social/post keeps working.
+# Nothing is opened at import: the store and the media resolver are built on
+# the first request, so a database problem cannot stop the API from booting.
+import publishing.router as _publishing
+app.include_router(_publishing.router)
+
 # Enable CORS for frontend. Cloud mode locks this down to the configured origins;
 # self-host keeps the permissive wildcard it has always used.
 app.add_middleware(
